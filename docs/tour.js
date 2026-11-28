@@ -52,9 +52,9 @@
     {
       // Stays on Prayer on purpose: the active tab is part of what it points at.
       target: '.tabbar',
-      title: 'Four more tabs',
-      body: 'Prayer sits alongside Masjids, the halal directory, the Ramadan ' +
-        'calendar and the qibla compass — one tap each.',
+      title: 'Everything one tap away',
+      body: 'Home is the overview; Masjids, the halal directory, the Ramadan ' +
+        'calendar and the qibla compass each have their own tab.',
     },
     {
       title: 'Keep it on your phone',
@@ -67,7 +67,7 @@
   let root, card, hole, shade, titleEl, bodyEl, dotsEl, nextBtn, backBtn;
   let lastFocus = null;
   let running = false;
-  let startTab = 'map';   // where the visitor was before the tour moved them
+  let startTab = 'home';   // where the visitor was before the tour moved them
   let tabTimer = 0;
 
   const seen = () => {
@@ -79,7 +79,7 @@
   const tabOf = (name) => document.querySelector('.tab[data-tab="' + name + '"]');
   const currentTab = () => {
     const on = document.querySelector('.tab.active');
-    return (on && on.dataset && on.dataset.tab) || 'map';
+    return (on && on.dataset && on.dataset.tab) || 'home';
   };
 
   // Drive the app's own switcher, so the view, the hash and the tab's active
@@ -248,12 +248,16 @@
     if (running) return;
     // Remember where they were before the tour starts moving them about.
     const from = currentTab();
-    // The tour points at map elements, so start from the map rather than
-    // hijacking someone who is halfway through the prayer view.
+    // The tour points at map elements, so it walks a first-run visitor over
+    // from Home — but never hijacks someone halfway through another screen.
     const mapView = document.getElementById('view-map');
     const onMap = !mapView || !mapView.hidden;
-    if (!onMap && !replay) return;
-    if (!onMap && window.NZApp && window.NZApp.showTab) window.NZApp.showTab('map');
+    if (!onMap) {
+      const home = document.getElementById('view-home');
+      const onHome = Boolean(home && !home.hidden);
+      if (!replay && !onHome) return;
+      if (window.NZApp && window.NZApp.showTab) window.NZApp.showTab('map');
+    }
     if (document.getElementById('modalWrap') && !document.getElementById('modalWrap').hidden && !replay) return;
 
     running = true;

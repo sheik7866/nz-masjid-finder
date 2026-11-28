@@ -17,6 +17,100 @@
   const today = () => new Date();
   const isFriday = (d) => d.getDay() === 5;
 
+  // =========================================================== HOME VIEW
+  // A hub, not a second dashboard: the next prayer, the four things people
+  // open this app to do, and how much of the directory a person has checked.
+  let homeTimer = null;
+
+  function renderHomeTrust() {
+    const el = $('homeTrust');
+    if (!el) return;
+    const all = App.masjids || [];
+    if (!all.length) { el.textContent = 'Loading the directory…'; return; }
+    const verified = all.filter((m) => m.verification && m.verification.status === 'verified').length;
+    const jummah = P.verifiedJummah(all).length;
+    if (!verified) {
+      // No listing has a named verifier yet — say that rather than implying
+      // the imported data has been checked by anyone.
+      el.textContent = 'None of the ' + all.length + ' listings has been checked by a person yet: they come from OpenStreetMap and stay labelled unverified until someone confirms them.';
+      return;
+    }
+    el.textContent = verified + ' of ' + all.length + ' listing' + (all.length === 1 ? '' : 's') +
+      (verified === 1 ? ' has' : ' have') + ' been checked by a named person' +
+      (jummah ? ', including ' + jummah + ' confirmed Jumu\u2019ah time' + (jummah === 1 ? '' : 's') : '') +
+      '. Open one and press “Confirm details” if you can check it too.';
+  }
+
+  async function renderHome() {
+    const place = App.place;
+    const hijri = Q.todayHijri(today());
+    $('homeSub').textContent = place.label + ' · ' + hijri.day + ' ' + hijri.monthName + ' ' + hijri.year + ' AH';
+
+    const method = P.settings().method;
+    let day = null;
+    try {
+      day = await P.getDay(place.lat, place.lon, today(), { method: method == null ? 3 : method });
+    } catch (e) { day = null; }
+
+    const label = $('homeNextLabel');
+    const name = $('homeNextName');
+    const time = $('homeNextTime');
+    const sub = $('homeNextSub');
+
+    if (!day || !day.times) {
+      label.textContent = 'Prayer times';
+      name.textContent = 'Not available';
+      time.textContent = '—';
+      sub.textContent = 'Open Prayer to try again.';
+    } else {
+      // Sunrise is listed with the times but it is not a prayer, so the home
+      // card counts only the five that are.
+      const prayers = Object.assign({}, day.times);
+      delete prayers.sunrise;
+      const next = P.nextPrayer(prayers, new Date());
+      // Never let a device-side calculation pass for a fetched timetable.
+      const source = Boolean(day.error) || day.source === 'Calculated offline'
+        ? 'calculated on this device'
+        : 'from ' + day.source;
+      if (next) {
+        label.textContent = 'Next prayer · ' + place.label;
+        name.textContent = (next.tomorrow ? 'Tomorrow · ' : '') + next.label;
+        time.textContent = next.time;
+        sub.textContent = 'in ' + P.formatCountdown(next.minutesUntil) + ' · ' + source;
+      } else {
+        label.textContent = 'Prayer times · ' + place.label;
+        name.textContent = 'Today complete';
+        time.textContent = day.times.isha || '—';
+        sub.textContent = 'Isha · ' + source;
+      }
+    }
+
+    renderHomeTrust();
+
+    clearInterval(homeTimer);
+    homeTimer = setInterval(() => { if (!$('view-home').hidden) renderHome(); }, 30000);
+  }
+
+  function wireHome() {
+    document.querySelectorAll('.tile[data-go]').forEach((b) => {
+      b.addEventListener('click', () => App.showTab(b.dataset.go));
+    });
+    const card = $('homeNext');
+    if (card) card.addEventListener('click', () => App.showTab('prayer'));
+    const locate = $('homeLocate');
+    if (locate) {
+      locate.addEventListener('click', () => {
+        App.requestLocation()
+          .then(() => renderHome())
+          .catch((e) => alert(e.message + '\n\nPick a city in the Prayer tab instead.'));
+      });
+    }
+    document.addEventListener('nz:tab', (e) => { if (e.detail.tab === 'home') renderHome(); });
+    document.addEventListener('nz:masjids-changed', () => {
+      if (!$('view-home').hidden) renderHomeTrust();
+    });
+  }
+
   // =========================================================== PRAYER VIEW
   let prayerTimer = null;
 
@@ -151,13 +245,17 @@
   }
 
   // =========================================================== HALAL VIEW
-  const hState = { query: '', cat: '', region: '', near: false };
+  // Same shape as the Masjid panel: one search with a clear button, the
+  // filters the review asked for, and cards from App.halalCard so both
+  // directories label what is known — and what is not — the same way.
+  const hState = { query: '', group: '', region: '', status: '', near: false };
 
   function halalFiltered() {
     const tokens = hState.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     let rows = App.halal.filter((b) => {
-      if (hState.cat && b.category !== hState.cat) return false;
+      if (hState.group && App.halalGroupOf(b) !== hState.group) return false;
       if (hState.region && b.region !== hState.region) return false;
+      if (hState.status && App.halalState(b) !== hState.status) return false;
       if (!tokens.length) return true;
       const hay = [b.name, b.category, b.cuisine, b.address, b.city, b.region].filter(Boolean).join(' ').toLowerCase();
       return tokens.every((t) => hay.indexOf(t) !== -1);
@@ -170,54 +268,83 @@
     return rows;
   }
 
-  function renderHalal() {
-    const rows = halalFiltered();
-    $('hCount').textContent = rows.length + ' of ' + App.halal.length;
+  // Rebuilt every render: approved community rows land after the cached
+  // directory is on screen, and a stale "Restaurants (69)" would filter to
+  // something other than what it promises.
+  function fillHalalFilters() {
+    const groupCounts = {};
+    const statusCounts = {};
+    const regionCounts = {};
+    App.halal.forEach((b) => {
+      const g = App.halalGroupOf(b);
+      groupCounts[g] = (groupCounts[g] || 0) + 1;
+      const s = App.halalState(b);
+      statusCounts[s] = (statusCounts[s] || 0) + 1;
+      regionCounts[b.region] = (regionCounts[b.region] || 0) + 1;
+    });
 
-    const cats = {};
-    App.halal.forEach((b) => { cats[b.category] = (cats[b.category] || 0) + 1; });
     const catSel = $('hCat');
-    if (catSel.options.length <= 1) {
-      Object.entries(cats).sort((a, b) => b[1] - a[1]).forEach(([c, n]) => {
+    if (catSel) {
+      catSel.innerHTML = '<option value="">All categories</option>';
+      App.HALAL_GROUPS.forEach((g) => {
+        const n = groupCounts[g.key] || 0;
+        if (!n) return;
         const o = document.createElement('option');
-        o.value = c; o.textContent = c + ' (' + n + ')';
+        o.value = g.key; o.textContent = g.label + ' (' + n + ')';
         catSel.appendChild(o);
       });
+      if (groupCounts.other) {
+        const o = document.createElement('option');
+        o.value = 'other'; o.textContent = 'Other (' + groupCounts.other + ')';
+        catSel.appendChild(o);
+      }
+      catSel.value = hState.group;
+      if (catSel.selectedIndex < 0) { hState.group = ''; catSel.value = ''; }
     }
-    const regs = {};
-    App.halal.forEach((b) => { regs[b.region] = (regs[b.region] || 0) + 1; });
+
     const regSel = $('hRegion');
-    if (regSel.options.length <= 1) {
-      Object.entries(regs).sort((a, b) => b[1] - a[1]).forEach(([r, n]) => {
+    if (regSel) {
+      regSel.innerHTML = '<option value="">All regions</option>';
+      Object.entries(regionCounts).sort((a, b) => b[1] - a[1]).forEach(([r, n]) => {
         const o = document.createElement('option');
         o.value = r; o.textContent = r + ' (' + n + ')';
         regSel.appendChild(o);
       });
+      regSel.value = hState.region;
+      if (regSel.selectedIndex < 0) { hState.region = ''; regSel.value = ''; }
     }
 
-    if (!rows.length) {
-      $('hList').innerHTML = '<li class="empty">Nothing matches. Try another suburb or clear the filters.</li>';
-    } else {
-      $('hList').innerHTML = rows.map((b) => {
-        const d = App.userPos ? App.distanceKm(App.userPos, [b.lat, b.lon]) : null;
-        const dir = App.directionsLinks(b);
-        return '<li class="card">' +
-          '<h3>' + esc(b.name) + '</h3>' +
-          '<p class="addr">' + esc(b.category) + (b.cuisine ? ' · ' + esc(b.cuisine) : '') +
-          (d != null ? ' · ' + (d < 1 ? Math.round(d * 1000) + ' m' : d.toFixed(1) + ' km') : '') + '</p>' +
-          '<p class="addr">' + esc(b.address || b.region) + '</p>' +
-          '<div class="badges"><span class="badge ' + (b.verified ? 'verified' : 'unverified') + '">' +
-            (b.verified ? '✓ Verified halal' : 'OSM halal tag') + '</span>' +
-            (b.halal_tag === 'only' ? '<span class="badge kind">Halal only</span>' : '') + '</div>' +
-          '<div class="actions">' +
-            '<a class="mapdir" href="' + dir.google + '" target="_blank" rel="noopener">Google Maps</a>' +
-            '<a href="' + dir.apple + '" target="_blank" rel="noopener">Apple Maps</a>' +
-            (b.phone ? '<a href="tel:' + esc(b.phone.replace(/[^\d+]/g, '')) + '">' + esc(b.phone) + '</a>' : '') +
-            (b.website ? '<a href="' + esc(b.website) + '" target="_blank" rel="noopener">Website</a>' : '') +
-            (b.opening_hours ? '<a href="#" onclick="return false" title="' + esc(b.opening_hours) + '">' + esc(b.opening_hours.slice(0, 26)) + '</a>' : '') +
-          '</div></li>';
-      }).join('');
+    const statusSel = $('hStatus');
+    if (statusSel) {
+      statusSel.innerHTML = '<option value="">Any halal status</option>';
+      Object.keys(App.HALAL_STATES).forEach((key) => {
+        const o = document.createElement('option');
+        o.value = key;
+        o.textContent = App.HALAL_STATES[key].label + ' (' + (statusCounts[key] || 0) + ')';
+        statusSel.appendChild(o);
+      });
+      statusSel.value = hState.status;
+      if (statusSel.selectedIndex < 0) { hState.status = ''; statusSel.value = ''; }
     }
+  }
+
+  function halalEmptyText() {
+    if (hState.status === 'certified') {
+      return 'No business here has supplied certificate evidence, so this filter is empty — an OpenStreetMap halal tag is never shown as certified.';
+    }
+    if (hState.status === 'muslim_owned') return 'No owner has confirmed Muslim ownership yet. Choose “Any halal status” to see everything.';
+    if (hState.status === 'community') return 'No halal listing has been submitted by a member yet. Choose “Any halal status” to see everything.';
+    return 'Nothing matches. Try another suburb or clear the filters.';
+  }
+
+  function renderHalal() {
+    const rows = halalFiltered();
+    fillHalalFilters();
+    $('hCount').textContent = rows.length + ' of ' + App.halal.length;
+
+    $('hList').innerHTML = rows.length
+      ? rows.map((b) => '<li class="card">' + App.halalCard(b) + '</li>').join('')
+      : '<li class="empty">' + halalEmptyText() + '</li>';
 
     const map = App.baseMap('halalMap');
     const layer = App.layers.halalMap;
@@ -241,8 +368,16 @@
       clearTimeout(t);
       t = setTimeout(() => { hState.query = $('hQuery').value; renderHalal(); }, 180);
     });
-    $('hCat').addEventListener('change', (e) => { hState.cat = e.target.value; renderHalal(); });
+    const clear = $('hClear');
+    if (clear) clear.addEventListener('click', () => {
+      $('hQuery').value = '';
+      hState.query = '';
+      renderHalal();
+      $('hQuery').focus();
+    });
+    $('hCat').addEventListener('change', (e) => { hState.group = e.target.value; renderHalal(); });
     $('hRegion').addEventListener('change', (e) => { hState.region = e.target.value; renderHalal(); });
+    $('hStatus').addEventListener('change', (e) => { hState.status = e.target.value; renderHalal(); });
     $('hNear').addEventListener('change', (e) => {
       hState.near = e.target.checked;
       if (hState.near && !App.userPos) {
@@ -251,7 +386,81 @@
         renderHalal();
       }
     });
+
+    // Evidence forms are built on demand, so 223 cards do not each carry one.
+    const list = $('hList');
+    list.addEventListener('click', (e) => {
+      const openBtn = e.target.closest('[data-hedit]');
+      if (openBtn) {
+        const card = openBtn.closest('.card');
+        const existing = card && card.querySelector('.hevidence');
+        if (existing) { existing.remove(); return; }
+        const b = App.halal.find((x) => String(x.id) === String(openBtn.dataset.hedit));
+        if (!b || !card) return;
+        openBtn.parentElement.insertAdjacentHTML('afterend', App.halalEvidenceForm(b));
+        return;
+      }
+      const closeBtn = e.target.closest('[data-hevclose]');
+      if (closeBtn) {
+        const box = closeBtn.closest('.hevidence');
+        if (box) box.remove();
+      }
+    });
+
+    // Evidence reaches the shared queue or it is not saved: the success message
+    // waits for the request, and a pending row never changes a badge by itself.
+    list.addEventListener('submit', async (e) => {
+      const form = e.target.closest('form[data-halal-kind]');
+      if (!form) return;
+      e.preventDefault();
+      const status = form.querySelector('.hstatus');
+      const btn = form.querySelector('button[type="submit"]');
+      const label = btn ? btn.textContent : '';
+      const data = Object.fromEntries(new FormData(form).entries());
+      const listing = App.halal.find((x) => String(x.id) === String(form.dataset.halalId));
+      const payload = {
+        listing_id: form.dataset.halalId,
+        listing_name: String(data.listing_name || (listing && listing.name) || '').trim(),
+        kind: form.dataset.halalKind,
+        certifier: String(data.certifier || '').trim() || null,
+        reference: String(data.reference || '').trim() || null,
+        owner_name: String(data.owner_name || '').trim() || null,
+        role: String(data.role || '').trim() || null,
+        contact: String(data.contact || '').trim() || null,
+        evidence_url: String(data.evidence_url || '').trim() || null,
+        note: String(data.note || '').trim() || null,
+        submitted_by: String(data.submitted_by || '').trim() || null,
+      };
+      if (!payload.listing_name) {
+        if (status) status.textContent = 'This listing has no name to record — reload the page and try again.';
+        return;
+      }
+      if (!V || !V.submitHalalEvidence) {
+        if (status) status.textContent = 'Evidence cannot be sent from this build. Nothing was saved.';
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+      if (status) status.textContent = 'Sending to the shared review queue…';
+      try {
+        await V.submitHalalEvidence(payload);
+        form.reset();
+        if (status) status.textContent = '✅ Sent. An admin checks the evidence before this listing’s badge changes.';
+      } catch (err) {
+        if (status) status.textContent = 'Not sent — ' + (err.message || 'network error') + '. Nothing was changed.';
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = label; }
+      }
+    });
+
     document.addEventListener('nz:tab', (e) => { if (e.detail.tab === 'halal') renderHalal(); });
+    // Accepted evidence lands on nz:sync. Re-render only when the panel is on
+    // screen, and never wipe a form someone is in the middle of filling in.
+    document.addEventListener('nz:sync', () => {
+      const view = $('view-halal');
+      if (!view || view.hidden) return;
+      if (list.querySelector('.hevidence')) return;
+      renderHalal();
+    });
   }
 
   // =========================================================== RAMADAN VIEW
@@ -401,6 +610,7 @@
 
   // =========================================================== boot
   document.addEventListener('DOMContentLoaded', () => {
+    wireHome();
     wirePrayer();
     wireHalal();
     wireRamadan();

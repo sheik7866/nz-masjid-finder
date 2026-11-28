@@ -12,6 +12,10 @@
  *   GET    /rest/v1/submissions?select=*              admin only
  *   POST   /rest/v1/submissions                       anyone (community form)
  *   PATCH  /rest/v1/submissions?id=eq.<uuid>          admin approve/reject/merge
+ *   GET    /rest/v1/halal_evidence?select=*           accepted rows public, queue admin-only
+ *   POST   /rest/v1/halal_evidence                    anyone (certificate / owner evidence)
+ *   PATCH  /rest/v1/halal_evidence?id=eq.<uuid>       admin accept/reject
+ *   DELETE /rest/v1/halal_evidence?id=eq.<uuid>       admin delete
  *   POST   /auth/v1/token?grant_type=password         admin sign-in
  *   WS     /realtime/v1/websocket                     live updates (supabase realtime-js protocol)
  *
@@ -382,6 +386,67 @@
     /** Admin only — delete a submission (e.g. spam). */
     async deleteSubmission(id) {
       await request('/rest/v1/submissions?id=eq.' + q(id), { method: 'DELETE' });
+      return true;
+    },
+
+    // ---------------------------------------------------------- halal evidence
+    /** Public read: RLS returns only accepted evidence — the badges people see. */
+    async listAcceptedHalalEvidence() {
+      return request('/rest/v1/halal_evidence?select=*&status=eq.accepted&order=reviewed_at.desc&limit=5000');
+    },
+
+    /** Admin read: the whole queue, pending first in the dashboard. */
+    async listHalalEvidence() {
+      return request('/rest/v1/halal_evidence?select=*&order=created_at.desc&limit=500');
+    },
+
+    /** Community path: INSERT new evidence. The database forces 'pending'. */
+    async createHalalEvidence(ev) {
+      const row = {
+        // status is never sent: the insert policy only accepts 'pending'.
+        listing_id: ev.listing_id,
+        listing_name: ev.listing_name,
+        kind: ev.kind,
+        certifier: ev.certifier || null,
+        reference: ev.reference || null,
+        owner_name: ev.owner_name || null,
+        role: ev.role || null,
+        contact: ev.contact || null,
+        evidence_url: ev.evidence_url || null,
+        note: ev.note || null,
+        submitted_by: ev.submitted_by || null,
+      };
+      await request('/rest/v1/halal_evidence', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: row,
+      });
+      return Object.assign({ status: 'pending' }, row);
+    },
+
+    /** Admin path: accept, reject or revoke. RLS requires is_admin(). */
+    async updateHalalEvidence(id, patch) {
+      const row = Object.assign({}, patch, { updated_at: new Date().toISOString() });
+      delete row.id;
+      const rows = await request('/rest/v1/halal_evidence?id=eq.' + q(id), {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: row,
+      });
+      return rows || { id };
+    },
+
+    /** Admin path: remove a spam or mistaken record. */
+    async deleteHalalEvidence(id) {
+      const rows = await request('/rest/v1/halal_evidence?id=eq.' + q(id), {
+        method: 'DELETE',
+        headers: { Prefer: 'return=representation' },
+      });
+      if (Array.isArray(rows) && rows.length === 0) {
+        const err = new Error('Nothing was deleted — only an admin can remove shared evidence.');
+        err.status = 403;
+        throw err;
+      }
       return true;
     },
 

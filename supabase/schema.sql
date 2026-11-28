@@ -22,6 +22,8 @@
 --                    row, writing the report columns and nothing else.
 --     submissions    INSERT only, and only with status 'pending'.
 --                    No SELECT: one person's submission is not public.
+--     halal_evidence INSERT only, and only with status 'pending'.
+--                    SELECT sees accepted rows only (they power the badge).
 --
 --   authenticated (ordinary signed-in user)
 --     Exactly the same rights as anon for these two tables. Signing in
@@ -111,6 +113,40 @@ create table if not exists public.submissions (
   created_at     timestamptz not null default now()
 );
 
+-- Halal certificate evidence and owner confirmations. A listing earns
+-- "Halal certified" or "Muslim-owned" only from an ACCEPTED row here: an OSM
+-- halal tag or a community submission can never set either badge.
+create table if not exists public.halal_evidence (
+  id             uuid primary key default gen_random_uuid(),
+  listing_id     text not null check (length(btrim(listing_id)) between 1 and 200),
+  listing_name   text not null check (length(btrim(listing_name)) between 1 and 160),
+  kind           text not null check (kind in ('certificate','owner')),
+  certifier      text,          -- certificate: the body that issued it (e.g. FIANZ)
+  reference      text,          -- certificate: its number or register reference
+  owner_name     text,          -- owner: who confirmed the business is Muslim-owned
+  role           text,          -- owner: Owner / Manager / Staff
+  contact        text,          -- how the reviewer can reach that person
+  evidence_url   text,          -- certificate scan or register page
+  note           text,
+  submitted_by   text,
+  status         text not null default 'pending'
+                 check (status in ('pending','accepted','rejected')),
+  reviewed_by    text,
+  reviewed_at    timestamptz,
+  history        jsonb not null default '[]'::jsonb,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now(),
+  -- a certificate needs a certifier; an owner confirmation needs a person
+  constraint evidence_kind_has_detail
+    check (
+      (kind = 'certificate' and coalesce(btrim(certifier), '') <> '')
+      or (kind = 'owner' and coalesce(btrim(owner_name), '') <> '')
+    ),
+  -- accepted/rejected evidence always records who reviewed it
+  constraint evidence_review_needs_a_name
+    check (status = 'pending' or coalesce(btrim(reviewed_by), '') <> '')
+);
+
 -- additive migrations for projects that ran an older version of this script
 -- (a live project that installed an earlier version needs these constraints
 --  added; they are idempotent)
@@ -153,10 +189,12 @@ alter table public.verifications
   add column if not exists history jsonb not null default '[]'::jsonb;
 
 -- ---------------------------------------------------------------- RLS on
-alter table public.verifications enable row level security;
-alter table public.submissions   enable row level security;
-alter table public.verifications force row level security;
-alter table public.submissions   force row level security;
+alter table public.verifications   enable row level security;
+alter table public.submissions     enable row level security;
+alter table public.halal_evidence  enable row level security;
+alter table public.verifications   force row level security;
+alter table public.submissions     force row level security;
+alter table public.halal_evidence  force row level security;
 
 -- ---------------------------------------------------------------- drop every policy we own
 -- (policy names are unique per table; listed so re-runs are clean, including
@@ -170,6 +208,11 @@ drop policy if exists "submissions approved read"        on public.submissions;
 drop policy if exists "submissions admin read"           on public.submissions;
 drop policy if exists "submissions admin update"         on public.submissions;
 drop policy if exists "submissions admin delete"         on public.submissions;
+drop policy if exists "halal evidence public read"       on public.halal_evidence;
+drop policy if exists "halal evidence public insert"     on public.halal_evidence;
+drop policy if exists "halal evidence admin read"        on public.halal_evidence;
+drop policy if exists "halal evidence admin update"      on public.halal_evidence;
+drop policy if exists "halal evidence admin delete"      on public.halal_evidence;
 -- legacy names from the first version of this script
 drop policy if exists "verifications are public to read" on public.verifications;
 drop policy if exists "anyone can verify with a name"    on public.verifications;
@@ -254,20 +297,54 @@ create policy "submissions admin delete"
   to authenticated
   using (public.is_admin());
 
+-- ---------------------------------------------------------------- halal_evidence
+-- Public read: only ACCEPTED evidence is visible. That is what powers the
+-- Halal certified / Muslim-owned badges; pending rows stay admin-only.
+create policy "halal evidence public read"
+  on public.halal_evidence for select
+  to anon, authenticated
+  using (status = 'accepted');
+
+-- Anyone may send evidence, but only ever as 'pending'. Accepting it is an
+-- admin decision, so a visitor cannot certify a business themselves.
+create policy "halal evidence public insert"
+  on public.halal_evidence for insert
+  to anon, authenticated
+  with check (status = 'pending');
+
+create policy "halal evidence admin read"
+  on public.halal_evidence for select
+  to authenticated
+  using (public.is_admin());
+
+create policy "halal evidence admin update"
+  on public.halal_evidence for update
+  to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+create policy "halal evidence admin delete"
+  on public.halal_evidence for delete
+  to authenticated
+  using (public.is_admin());
+
 -- ---------------------------------------------------------------- privileges
 -- RLS only filters rows that a role already has a GRANT on, so the grants are
 -- part of the security model. anon and authenticated get the same minimal set;
 -- admins are distinguished by the policy, not by a broader grant.
-revoke all on public.verifications from anon, authenticated;
-revoke all on public.submissions   from anon, authenticated;
+revoke all on public.verifications  from anon, authenticated;
+revoke all on public.submissions    from anon, authenticated;
+revoke all on public.halal_evidence from anon, authenticated;
 
-grant select, insert on public.verifications to anon, authenticated;
-grant select, insert on public.submissions   to anon, authenticated;
+grant select, insert on public.verifications  to anon, authenticated;
+grant select, insert on public.submissions    to anon, authenticated;
+grant select, insert on public.halal_evidence to anon, authenticated;
 
 -- Admins still need UPDATE/DELETE to exist as a privilege for the policy to
 -- matter, but only rows passing is_admin() are visible to them.
 grant update, delete on public.verifications to authenticated;
 grant select, update, delete on public.submissions to authenticated;
+grant select, update, delete on public.halal_evidence to authenticated;
 
 -- ---------------------------------------------------------------- community reports
 -- A report changes a row that already exists: someone verified or flagged the
@@ -351,6 +428,8 @@ comment on function public.report_verification(text, text, text, text) is
 create index if not exists verifications_status_idx on public.verifications (status);
 create index if not exists submissions_status_idx   on public.submissions (status, created_at desc);
 create index if not exists submissions_type_idx     on public.submissions (type, created_at desc);
+create index if not exists halal_evidence_lookup_idx
+  on public.halal_evidence (listing_id, kind, status);
 
 -- ---------------------------------------------------------------- self-check
 -- Run this after the script. Expected output:
@@ -368,14 +447,14 @@ select c.relname                                        as table_name,
 from pg_class c
 join pg_namespace n on n.oid = c.relnamespace
 left join pg_policy p on p.polrelid = c.oid
-where n.nspname = 'public' and c.relname in ('verifications','submissions')
+where n.nspname = 'public' and c.relname in ('verifications','submissions','halal_evidence')
 group by c.relname, c.relrowsecurity, c.relforcerowsecurity;
 
 select table_name, grantee,
        string_agg(privilege_type, ',' order by privilege_type) as privileges
 from information_schema.role_table_grants
 where table_schema = 'public'
-  and table_name in ('verifications','submissions')
+  and table_name in ('verifications','submissions','halal_evidence')
   and grantee in ('anon','authenticated')
 group by table_name, grantee
 order by table_name, grantee;

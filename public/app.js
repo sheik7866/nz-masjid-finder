@@ -65,10 +65,12 @@
   window.NZApp = App;
 
   // ------------------------------------------------------------ tabs
-  const TABS = ['map', 'prayer', 'halal', 'ramadan', 'qibla'];
+  // Home is the landing screen: one place to see the next prayer and pick a
+  // section, instead of dropping a first-time visitor into the map's filters.
+  const TABS = ['home', 'map', 'prayer', 'halal', 'ramadan', 'qibla'];
 
   function showTab(name) {
-    if (!TABS.includes(name)) name = 'map';
+    if (!TABS.includes(name)) name = 'home';
     document.querySelectorAll('.view').forEach((v) => {
       v.hidden = v.id !== 'view-' + name;
     });
@@ -88,7 +90,7 @@
   document.querySelectorAll('.tab').forEach((t) => {
     t.addEventListener('click', () => showTab(t.dataset.tab));
   });
-  window.addEventListener('hashchange', () => showTab(location.hash.slice(1) || 'map'));
+  window.addEventListener('hashchange', () => showTab(location.hash.slice(1) || 'home'));
 
   // ------------------------------------------------------------ helpers
   const KIND_LABEL = { mosque: 'Masjid', centre: 'Islamic centre', musalla: 'Musalla', other: 'Islamic place' };
@@ -194,6 +196,122 @@
   App.requestLocation = requestLocation;
 
   // ------------------------------------------------------------ masjid map view
+  // Two kinds of time appear on a listing and they must never look alike: what
+  // a person confirmed against the masjid's own details, and what this device
+  // calculated from the sun's position for its coordinates. The old card showed
+  // a bare "Jumu'ah" line whether or not anybody had checked it.
+  const CARD_PRAYERS = [['fajr', 'Fajr'], ['dhuhr', 'Dhuhr'], ['asr', 'Asr'], ['maghrib', 'Maghrib'], ['isha', 'Isha']];
+
+  /** "today" / "3 days ago" for a verification date, in whole days. */
+  const relTime = (iso) => {
+    if (!iso) return '';
+    const d = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+    if (d <= 0) return 'today';
+    if (d === 1) return 'yesterday';
+    if (d < 31) return d + ' days ago';
+    const mo = Math.round(d / 30);
+    return mo < 12 ? mo + ' month' + (mo > 1 ? 's' : '') + ' ago' : Math.round(d / 365) + ' year(s) ago';
+  };
+  App.relTime = relTime;
+
+  // The three states the store can hold. 'needs_review' is only one of them:
+  // a closed, moved or out-of-date report all mean the same thing to a visitor,
+  // which is "do not trust this listing until it is checked again".
+  const REVIEW_LABEL = {
+    needs_review: 'something is wrong', closed: 'closed or no longer exists',
+    moved: 'the location has moved', outdated: 'contact details are out of date',
+  };
+
+  function stateOf(m) {
+    if (m.status) return m.status;
+    return m.verified ? 'verified' : 'unverified';
+  }
+
+  function historyLabel(entry) {
+    const a = String((entry && entry.action) || '');
+    if (a === 'verified') return 'Verified';
+    if (a.indexOf('reported:') === 0) {
+      const kind = a.slice(9);
+      return 'Reported — ' + (REVIEW_LABEL[kind] || kind.replace(/_/g, ' '));
+    }
+    if (a.indexOf('sanitised:') === 0) return 'Cleaned up by a schema migration';
+    return a || 'Note';
+  }
+
+  /** Every recorded change to a listing, newest first, from the store's history. */
+  function historyHtml(v) {
+    const hist = v && Array.isArray(v.history) ? v.history : [];
+    if (!hist.length) return '';
+    const items = hist.slice().reverse().map((h) => {
+      const bits = [historyLabel(h)];
+      if (h.by) bits.push('by ' + esc(h.by));
+      if (h.at) bits.push(esc(relTime(h.at) || String(h.at).slice(0, 10)));
+      const detail = h.note || h.detail || '';
+      return '<li>' + bits.join(' · ') +
+        (detail ? ' — “' + esc(detail) + '”' : '') +
+        (h.source ? ' · <a href="' + esc(h.source) + '" target="_blank" rel="noopener">source</a>' : '') +
+        '</li>';
+    });
+    return '<details class="vhist"><summary>Verification history (' + hist.length + ')</summary>' +
+      '<ul>' + items.join('') + '</ul></details>';
+  }
+  App.historyHtml = historyHtml;
+
+  function masjidTimes(m) {
+    const P = window.NZPrayer;
+    const v = m.verification || null;
+    const status = stateOf(m);
+    const rows = [];
+    const submittedJummah = m.jummah_times && status !== 'verified'
+      ? '<p class="mline"><span class="mtag none">Not checked</span>' +
+        '<span>Jumu\u2019ah <b>' + esc(m.jummah_times) + '</b> · from a submission, not confirmed by anyone</span></p>'
+      : '';
+
+    if (status === 'verified') {
+      const bits = [];
+      if (m.jummah_times) bits.push('Jumu\u2019ah <b>' + esc(m.jummah_times) + '</b>');
+      bits.push(m.verified_by ? 'checked by ' + esc(m.verified_by) : 'checked by a person');
+      if (m.verified_at) bits.push(esc(relTime(m.verified_at)));
+      if (v && v.source_url) {
+        bits.push('<a href="' + esc(v.source_url) + '" target="_blank" rel="noopener">source</a>');
+      }
+      rows.push('<p class="mline"><span class="mtag ok">Verified</span><span>' + bits.join(' · ') + '</span></p>');
+      if (m.prayer_times) {
+        rows.push('<p class="mline"><span class="mtag ok">Timetable</span><span>' + esc(m.prayer_times) + '</span></p>');
+      }
+    } else if (status !== 'unverified') {
+      const bits = [];
+      if (v && v.reported_by) bits.push('by ' + esc(v.reported_by));
+      if (v && v.reported_at) bits.push(esc(relTime(v.reported_at)));
+      const note = v && v.report_note ? ' — “' + esc(v.report_note) + '”' : '';
+      const why = REVIEW_LABEL[status] || status.replace(/_/g, ' ');
+      rows.push('<p class="mline"><span class="mtag review">Reported</span><span>' +
+        why.charAt(0).toUpperCase() + why.slice(1) +
+        (bits.length ? ' · ' + bits.join(' · ') : ' · by a visitor') + note + '</span></p>');
+    } else {
+      rows.push('<p class="mline"><span class="mtag none">Not confirmed</span>' +
+        '<span>No Jumu\u2019ah or jam\u0101\u2019ah time checked by a person yet.</span></p>');
+    }
+    // A time from a submission without a verifier is shown, but never as checked.
+    if (submittedJummah) rows.push(submittedJummah);
+
+    if (P && P.computeLocal) {
+      try {
+        const day = P.computeLocal(m.lat, m.lon, new Date());
+        const parts = CARD_PRAYERS
+          .map(([k, label]) => (day.times && day.times[k] ? label + ' ' + day.times[k] : ''))
+          .filter(Boolean);
+        if (parts.length) {
+          rows.push('<p class="mline" title="Calculated on this device from the sun’s position for these coordinates — not the masjid’s own timetable.">' +
+            '<span class="mtag calc">Calculated here</span><span>' + parts.join(' · ') + '</span></p>');
+        }
+      } catch (e) { /* a card must never break the list */ }
+    }
+
+    return '<div class="mtimes">' + rows.join('') + '</div>';
+  }
+  App.masjidTimes = masjidTimes;
+
   function masjidCard(m) {
     const dir = directionsLinks(m);
     const d = App.userPos ? distanceKm(App.userPos, [m.lat, m.lon]) : null;
@@ -203,7 +321,11 @@
       '<p class="addr">' + esc(addr) + (m.region ? ' · ' + esc(m.region) : '') + '</p>' +
       '<div class="badges">' +
         '<span class="badge kind">' + esc(KIND_LABEL[m.kind] || 'Islamic place') + '</span>' +
-        (m.verified ? '<span class="badge verified">✓ Verified</span>' : '<span class="badge unverified">Unverified</span>') +
+        (stateOf(m) === 'verified'
+          ? '<span class="badge verified">✓ Verified</span>'
+          : stateOf(m) === 'unverified'
+            ? '<span class="badge unverified">Unverified</span>'
+            : '<span class="badge flagged">⚠ Needs review</span>') +
         (d != null ? '<span class="badge dist">' + fmtKm(d) + ' away</span>' : '') +
       '</div>' +
       '<div class="actions">' +
@@ -212,10 +334,228 @@
         (phone ? '<a href="' + esc(telHref(phone)) + '">' + esc(phone) + '</a>' : '') +
         (m.website ? '<a href="' + esc(m.website) + '" target="_blank" rel="noopener">Website</a>' : '') +
       '</div>' +
-      (m.jummah_times ? '<p class="addr" style="margin:8px 0 0"><b>Jumu\'ah:</b> ' + esc(m.jummah_times) + '</p>' : '') +
+      (m.wheelchair === 'yes' ? '<p class="mfacts">♿ Wheelchair accessible <span class="muted-src">(OpenStreetMap)</span></p>' : '') +
+      (m.opening_hours ? '<p class="mfacts">🕒 ' + esc(m.opening_hours) + '</p>' : '') +
+      masjidTimes(m) +
+      (m.verification ? historyHtml(m.verification) : '') +
       (window.NZMapExtra ? window.NZMapExtra.verifySection(m) : '');
   }
   App.masjidCard = masjidCard;
+
+  // ------------------------------------------------------------ halal cards
+  // Five levels of evidence, strongest first. An OpenStreetMap halal tag is a
+  // claim recorded by a contributor, so it is never shown as certification;
+  // a listing with no halal evidence says its status is unknown instead of
+  // borrowing the credibility of the rest of the directory.
+  const HALAL_STATES = {
+    certified: { label: 'Halal certified', cls: 'cert' },
+    muslim_owned: { label: 'Muslim-owned', cls: 'owned' },
+    community: { label: 'Community reported', cls: 'community' },
+    claimed: { label: 'Halal claimed', cls: 'claimed' },
+    unverified: { label: 'Unverified', cls: 'unverified' },
+  };
+  App.HALAL_STATES = HALAL_STATES;
+
+  // The review's filter groups, mapped onto the categories the OSM build emits.
+  const HALAL_GROUPS = [
+    { key: 'restaurant', label: 'Restaurants', cats: ['Restaurant'] },
+    { key: 'takeaway', label: 'Takeaways', cats: ['Fast food'] },
+    { key: 'butcher', label: 'Butchers', cats: ['Butcher'] },
+    { key: 'grocery', label: 'Supermarkets & groceries', cats: ['Supermarket', 'Convenience store', 'Drinks'] },
+    { key: 'bakery', label: 'Bakeries', cats: ['Bakery'] },
+    { key: 'cafe', label: 'Cafés', cats: ['Cafe', 'Ice cream'] },
+  ];
+  App.HALAL_GROUPS = HALAL_GROUPS;
+
+  function halalGroupOf(b) {
+    const cat = (b && b.category) || '';
+    const g = HALAL_GROUPS.find((x) => x.cats.indexOf(cat) !== -1);
+    return g ? g.key : 'other';
+  }
+  App.halalGroupOf = halalGroupOf;
+
+  function halalState(b) {
+    if (b.certification) return 'certified';
+    if (b.muslim_owned) return 'muslim_owned';
+    const src = (b.sources && b.sources[0]) || null;
+    // A member submitted this one; an admin reviewed the listing, not the
+    // halal claim, so it is "community reported" and nothing stronger.
+    if (b.community || (src && src.type === 'Community submission')) return 'community';
+    if (b.halal_tag === 'yes' || b.halal_tag === 'only') return 'claimed';
+    return 'unverified';
+  }
+  App.halalState = halalState;
+
+  // Accepted review rows are the ONLY thing that can earn the two strongest
+  // levels. Pending or rejected evidence is ignored; when a business has two
+  // accepted rows of the same kind, the most recently reviewed one wins.
+  function acceptedEvidenceFor(rows, id, kind) {
+    return (rows || [])
+      .filter((e) => e && e.status === 'accepted' && e.kind === kind &&
+        String(e.listing_id) === String(id))
+      .sort((a, b) => String(b.reviewed_at || b.updated_at || '')
+        .localeCompare(String(a.reviewed_at || a.updated_at || '')))[0] || null;
+  }
+
+  function applyHalalEvidence(list, rows) {
+    const accepted = Array.isArray(rows) ? rows : [];
+    return (list || []).map((b) => {
+      const cert = acceptedEvidenceFor(accepted, b.id, 'certificate');
+      const owner = acceptedEvidenceFor(accepted, b.id, 'owner');
+      if (!cert && !owner) return b;
+      const out = Object.assign({}, b);
+      if (cert) {
+        out.certification = {
+          body: cert.certifier || null,
+          reference: cert.reference || null,
+          url: cert.evidence_url || null,
+          reviewed_by: cert.reviewed_by || null,
+          reviewed_at: cert.reviewed_at || null,
+        };
+        out.certification_url = cert.evidence_url || null;
+      }
+      if (owner) {
+        out.muslim_owned = true;
+        out.owner_confirmation = {
+          name: owner.owner_name || null,
+          role: owner.role || null,
+          url: owner.evidence_url || null,
+          reviewed_by: owner.reviewed_by || null,
+          reviewed_at: owner.reviewed_at || null,
+        };
+      }
+      return out;
+    });
+  }
+  App.applyHalalEvidence = applyHalalEvidence;
+
+  function halalSourceLink(b) {
+    const src = (b.sources || []).find((s) => s && s.url);
+    if (!src) return '';
+    return ' · <a href="' + esc(src.url) + '" target="_blank" rel="noopener">' +
+      (src.type === 'OpenStreetMap' ? 'OSM record' : 'source') + '</a>';
+  }
+
+  function halalEvidence(b, status) {
+    if (status === 'certified') {
+      const cert = b.certification;
+      const text = typeof cert === 'string'
+        ? cert
+        : (cert && [cert.body, cert.reference ? 'No. ' + cert.reference : ''].filter(Boolean).join(' · ')) || '';
+      const url = (cert && cert.url) || b.certification_url || '';
+      const checked = cert && typeof cert === 'object' && cert.reviewed_by
+        ? ' · checked by ' + esc(cert.reviewed_by) +
+          (cert.reviewed_at ? ' ' + esc(relTime(cert.reviewed_at)) : '')
+        : '';
+      return '<p class="mline"><span class="mtag ok">Certificate</span><span>Certificate evidence on file' +
+        (text ? ' — <b>' + esc(text) + '</b>' : '') +
+        (url ? ' · <a href="' + esc(url) + '" target="_blank" rel="noopener">see certificate</a>' : '') +
+        checked + '</span></p>';
+    }
+    if (status === 'muslim_owned') {
+      const o = b.owner_confirmation || null;
+      const who = o && o.name
+        ? ' — <b>' + esc(o.name) + '</b>' + (o.role ? ' (' + esc(o.role) + ')' : '')
+        : '';
+      const checked = o && o.reviewed_by ? ' · checked by ' + esc(o.reviewed_by) : '';
+      const url = (o && o.url) || '';
+      return '<p class="mline"><span class="mtag ok">Owner</span><span>The owner confirmed this business is Muslim-owned' +
+        who + checked +
+        (url ? ' · <a href="' + esc(url) + '" target="_blank" rel="noopener">see evidence</a>' : '') +
+        halalSourceLink(b) + '</span></p>';
+    }
+    if (status === 'community') {
+      return '<p class="mline"><span class="mtag calc">Community</span><span>Added by a member and reviewed before publishing — no halal certificate was supplied.</span></p>';
+    }
+    if (status === 'claimed') {
+      const only = b.halal_tag === 'only';
+      return '<p class="mline"><span class="mtag calc">Halal tag</span><span>' +
+        (only
+          ? 'OpenStreetMap tags this business <b>halal only</b> — a community tag, not a certificate.'
+          : 'OpenStreetMap tags <b>halal food</b> here; not everything served is necessarily halal, and it is not a certificate.') +
+        halalSourceLink(b) + '</span></p>';
+    }
+    return '<p class="mline"><span class="mtag none">Imported</span><span>Imported from OpenStreetMap with no halal tag recorded — the halal status is unknown.' +
+      halalSourceLink(b) + '</span></p>';
+  }
+
+  function halalCard(b) {
+    const status = halalState(b);
+    const meta = HALAL_STATES[status];
+    const dir = directionsLinks(b);
+    const d = App.userPos ? distanceKm(App.userPos, [b.lat, b.lon]) : null;
+    // OSM sometimes packs two numbers into one field ("+64 9 …;0800 …"); the
+    // first is the one a tel: link can dial.
+    const phone = b.phone ? String(b.phone).split(';')[0].trim() : '';
+    const addr = [b.address, b.region].filter(Boolean).join(' · ') ||
+      (typeof b.lat === 'number' ? b.lat.toFixed(4) + ', ' + b.lon.toFixed(4) : '');
+    return '<h3>' + esc(b.name) + '</h3>' +
+      '<p class="addr">' + esc(addr) + '</p>' +
+      '<div class="badges">' +
+        '<span class="badge kind">' + esc(b.category || 'Halal business') + '</span>' +
+        '<span class="badge ' + meta.cls + '">' + (status === 'certified' ? '✓ ' : '') + meta.label + '</span>' +
+        (d != null ? '<span class="badge dist">' + fmtKm(d) + ' away</span>' : '') +
+      '</div>' +
+      '<div class="actions">' +
+        '<a class="mapdir" href="' + dir.google + '" target="_blank" rel="noopener">Google Maps</a>' +
+        '<a href="' + dir.apple + '" target="_blank" rel="noopener">Apple Maps</a>' +
+        (phone ? '<a href="' + esc(telHref(phone)) + '">' + esc(phone) + '</a>' : '') +
+        (b.website ? '<a href="' + esc(b.website) + '" target="_blank" rel="noopener">Website</a>' : '') +
+      '</div>' +
+      (b.cuisine ? '<p class="mfacts">🍽 ' + esc(b.cuisine) + '</p>' : '') +
+      (b.opening_hours ? '<p class="mfacts">🕒 ' + esc(b.opening_hours) + '</p>' : '') +
+      '<div class="mtimes">' + halalEvidence(b, status) + '</div>' +
+      '<div class="vbtns hevidence-open"><button class="vbtn" type="button" data-hedit="' + esc(b.id) + '">' +
+        'Add certificate / owner evidence</button></div>';
+  }
+  App.halalCard = halalCard;
+
+  // Built on demand by the halal view so 223 cards do not each carry two forms.
+  // Two separate forms, because a certificate needs a certifier and an owner
+  // confirmation needs a person — mixing them would let either pass validation.
+  function halalEvidenceForm(b) {
+    let by = '';
+    try { by = (JSON.parse(localStorage.getItem('nzmasjidfinder.verifier') || '{}').name) || ''; } catch (e) { by = ''; }
+    const hidden = '<input type="hidden" name="listing_name" value="' + esc(b.name || '') + '" />';
+    const close = '<button class="vbtn undo" type="button" data-hevclose>Close</button>';
+    return '<div class="hevidence">' +
+      '<details open><summary>Halal certificate evidence</summary>' +
+        '<form class="vform" data-halal-kind="certificate" data-halal-id="' + esc(b.id) + '">' + hidden +
+          '<label>Halal certifying body *</label>' +
+          '<input name="certifier" required maxlength="120" placeholder="e.g. FIANZ" />' +
+          '<label>Certificate number or reference</label>' +
+          '<input name="reference" maxlength="80" placeholder="e.g. NZ-1234" />' +
+          '<label>Link to the certificate or register entry</label>' +
+          '<input name="evidence_url" type="url" maxlength="300" placeholder="https://…" />' +
+          '<label>Your name (optional, stored with the record)</label>' +
+          '<input name="submitted_by" maxlength="60" value="' + esc(by) + '" />' +
+          '<label>Note (optional)</label>' +
+          '<textarea name="note" maxlength="300" placeholder="Where the certificate is displayed, expiry date…"></textarea>' +
+          '<p class="hint">An admin checks the certificate against the certifier before the badge changes. Nothing here becomes certified automatically.</p>' +
+          '<div class="formbtns"><button class="vbtn confirm" type="submit">Send certificate for review</button>' + close + '</div>' +
+          '<p class="hstatus hint"></p>' +
+        '</form></details>' +
+      '<details><summary>Owner: confirm Muslim ownership</summary>' +
+        '<form class="vform" data-halal-kind="owner" data-halal-id="' + esc(b.id) + '">' + hidden +
+          '<label>Owner or manager name *</label>' +
+          '<input name="owner_name" required maxlength="120" placeholder="The person making the confirmation" />' +
+          '<label>Role</label>' +
+          '<select name="role"><option value="Owner">Owner</option><option value="Manager">Manager</option><option value="Staff">Staff</option></select>' +
+          '<label>Contact for the reviewer</label>' +
+          '<input name="contact" maxlength="120" placeholder="Phone or email" />' +
+          '<label>Link to evidence (optional)</label>' +
+          '<input name="evidence_url" type="url" maxlength="300" placeholder="https://…" />' +
+          '<label>Your name (optional, stored with the record)</label>' +
+          '<input name="submitted_by" maxlength="60" value="' + esc(by) + '" />' +
+          '<label>Note (optional)</label>' +
+          '<textarea name="note" maxlength="300" placeholder="e.g. Spoke to the owner on the phone"></textarea>' +
+          '<p class="hint">The owner or an admin checks this before the Muslim-owned badge appears. A submission alone does not change the badge.</p>' +
+          '<div class="formbtns"><button class="vbtn confirm" type="submit">Send owner confirmation</button>' + close + '</div>' +
+          '<p class="hstatus hint"></p>' +
+        '</form></details>' +
+      '</div>';
+  }
+  App.halalEvidenceForm = halalEvidenceForm;
 
   const state = { query: '', region: '', kind: '', onlyContact: false, onlyVerified: false, activeId: null, openForm: {} };
   App.masjidState = state;
@@ -368,7 +708,11 @@
           phone: s.contact || null,
           website: s.website || null,
           opening_hours: null,
-          verified: true,
+          // Approved for publishing, not certified halal: the card says
+          // "Community reported" until a certificate or owner confirmation
+          // is recorded.
+          verified: false,
+          community: true,
           sources: [{ type: 'Community submission', url: null }],
         }))
         .filter((b) => b.lat != null && b.lon != null && !isNaN(b.lat) && !isNaN(b.lon));
@@ -378,7 +722,9 @@
     App.communityHalal = approvedHalal;
     App.communityEvents = approvedEvents;
     App.meta = mDoc.meta || {};
-    App.halal = (hDoc && hDoc.businesses ? hDoc.businesses : []).concat(approvedHalal);
+    // Certificate and owner evidence only counts once an admin accepted it.
+    const acceptedEvidence = (V && V.halalEvidence) ? V.halalEvidence() : [];
+    App.halal = applyHalalEvidence((hDoc && hDoc.businesses ? hDoc.businesses : []).concat(approvedHalal), acceptedEvidence);
     App.halalMeta = (hDoc && hDoc.meta) || {};
     document.dispatchEvent(new CustomEvent('nz:community', { detail: { masjids: approvedMasjids.length, halal: approvedHalal.length, events: approvedEvents.length } }));
     const metaEl = $('meta');
@@ -481,7 +827,7 @@
       if (metaEl) metaEl.textContent = 'Data failed to load';
       console.error(err);
     }
-    showTab(location.hash.slice(1) || 'map');
+    showTab(location.hash.slice(1) || 'home');
     // First listings are on screen (or the failure is showing): lift the launch
     // screen. splash.js also has a hard stop of its own.
     if (window.NZSplash) window.NZSplash.hide();
@@ -523,15 +869,9 @@
   }
 
 
-  const relTime = (iso) => {
-    if (!iso) return '';
-    const d = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
-    if (d <= 0) return 'today';
-    if (d === 1) return 'yesterday';
-    if (d < 31) return d + ' days ago';
-    const mo = Math.round(d / 30);
-    return mo < 12 ? mo + ' month' + (mo > 1 ? 's' : '') + ' ago' : Math.round(d / 365) + ' year(s) ago';
-  };
+  // The card renderer in the closure above is the one that formats dates;
+  // share it rather than keeping a second copy that could drift.
+  const relTime = window.NZApp.relTime;
 
   function verifyBoxHtml(m) {
     const v = m.verification;
@@ -593,7 +933,7 @@
           '<input name="jummah" maxlength="120" value="' + esc(m.jummah_times || '') + '" placeholder="e.g. Khutbah 1:15pm, Salah 1:45pm" />'
         : '<label>What\'s wrong?</label>' +
           '<select name="kind">' +
-          '<option value="needs_review">Something is wrong</option>' +
+          '<option value="needs_review">Details are wrong (hours, phone, address)</option>' +
           '<option value="closed">Closed / no longer exists</option>' +
           '<option value="moved">Moved location</option>' +
           '<option value="outdated">Outdated contact details</option>' +

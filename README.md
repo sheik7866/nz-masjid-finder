@@ -11,15 +11,16 @@ Live app: `public/index.html` (serve that folder with any static server).
 
 | Tab | What it does | Data source (all free) |
 |---|---|---|
-| **Masjids** | Map + searchable list of every masjid, Islamic centre and musalla nationwide; directions via Google and Apple Maps | OpenStreetMap / Overpass |
+| **Home** | The landing screen: the next prayer with a countdown and honest source, one tap to Masjids / Halal / Qibla / Ramadan, and how much of the directory a person has actually checked | AlAdhan API + built-in solar calculation |
+| **Masjids** | Map + searchable list of every masjid, Islamic centre and musalla nationwide; each card shows Verified / Needs review / Unverified, separates a person-confirmed Jumu'ah time from the times calculated for that spot, links the evidence and lists the listing's verification history, with directions via Google and Apple Maps | OpenStreetMap / Overpass |
 | **Prayer** | Today's times for your exact location, next-prayer countdown, 7 calculation methods, offline fallback, verified Jumu'ah list | AlAdhan API + built-in solar calculation |
-| **Halal** | 223 restaurants, butchers, bakeries and groceries tagged halal, on a map with filters | OpenStreetMap `diet:halal` |
+| **Halal** | 223 restaurants, takeaways, butchers, supermarkets and bakeries on a map, each card carrying one of five evidence levels — Halal certified, Muslim-owned, Community reported, Halal claimed or Unverified — with filters for those groups and for halal status; a card can take certificate evidence or an owner confirmation, and an admin accepts it before the badge changes; an OpenStreetMap tag is never shown as certification | OpenStreetMap `diet:halal` + reviewed evidence |
 | **Ramadan** | 30-day fasting calendar with real suhoor/iftar times for your coordinates, plus community iftar listings | Hijri calendar maths + solar calculation |
 | **Qibla** | Bearing to the Ka'bah from where you are, with live compass on supported phones | Great-circle maths, no API |
 
 Other screens: **🛡 Verify** (per-card confirmation with name + source), **＋ Add**
 (community submissions for masjids, halal spots and events), **⚙ Admin**
-(approve/reject review queue).
+(approve/reject review queue and halal certificate/owner evidence).
 
 A first-run **walkthrough** points at the search box, the map, a listing and the
 tab bar in six short steps. It shows itself once (a `localStorage` flag), can be
@@ -30,12 +31,12 @@ replayable from the **How it works** link in the search panel.
 
 Read this before running `supabase/schema.sql`.
 
-| Caller | verifications | submissions |
-|---|---|---|
-| **anon** (public key, not signed in) | SELECT all · INSERT one new record **with a name**, status `verified` or `needs_review` only | INSERT only, forced `pending`. No read. |
-| **authenticated** (ordinary signed-in user) | identical to anon — signing in grants nothing | identical to anon |
-| **admin** (`app_metadata.role = 'admin'`) | SELECT, UPDATE, DELETE | SELECT the queue, UPDATE approve/reject, DELETE |
-| **service_role** | server only, never in the browser | server only |
+| Caller | verifications | submissions | halal_evidence |
+|---|---|---|---|
+| **anon** (public key, not signed in) | SELECT all · INSERT one new record **with a name**, status `verified` or `needs_review` only | INSERT only, forced `pending`. No read. | INSERT only, forced `pending`. SELECT accepted rows only. |
+| **authenticated** (ordinary signed-in user) | identical to anon — signing in grants nothing | identical to anon | identical to anon |
+| **admin** (`app_metadata.role = 'admin'`) | SELECT, UPDATE, DELETE | SELECT the queue, UPDATE approve/reject, DELETE | SELECT the queue, UPDATE accept/reject/revoke, DELETE |
+| **service_role** | server only, never in the browser | server only | server only |
 
 Key decisions:
 
@@ -56,6 +57,11 @@ Key decisions:
   can only demote the row, writing the report columns.
 - **Submissions arrive `pending` or not at all** (`with check (status = 'pending')`),
   and cannot be read back by the public — one person's submission is not public.
+- **A certificate or owner confirmation is evidence, not a badge.** It arrives in
+  `halal_evidence` as `pending`; only a row an admin accepts is public, and only
+  an accepted row can set Halal certified or Muslim-owned. A constraint requires
+  a certifier for a certificate and a named person for an owner confirmation,
+  and requires `reviewed_by` on any row that is accepted or rejected.
 - **Ordinary users cannot approve their own submission**: they have no UPDATE
   grant at all, and the only UPDATE policy calls `is_admin()`.
 - **Grants are explicit.** `revoke all … from anon, authenticated` runs first,
@@ -149,7 +155,7 @@ same way. Their token keeps admin rights until it refreshes, so also
 Static audit — no credentials needed, runs anywhere Node is installed; the
 `Tests` workflow runs it (and the rest of the suite) on every push:
 ```
-node tests/schema.test.cjs      # 31 checks
+node tests/schema.test.cjs      # 35 checks
 ```
 
 Live audit — runs against your real project with three identities (anon, an
@@ -177,7 +183,7 @@ Three test layers, none of which needs a password to be shared with anyone:
 
 | Layer | What it proves | How to run |
 |---|---|---|
-| Static | the SQL matches the security model (31 checks) | `node tests/schema.test.cjs` |
+| Static | the SQL matches the security model (35 checks) | `node tests/schema.test.cjs` |
 | Live, anonymous | the public key cannot write, modify or approve anything | `node tests/rls-live.test.cjs` (works with only the publishable key) |
 | Live, three identities | ordinary users get nothing; only `app_metadata` admins can administer | same script, after you add the two test accounts to `.env` |
 
@@ -359,7 +365,7 @@ Three things checked, with the evidence each one rests on.
 
 ### 1. Supabase security and admin permissions
 
-`supabase/schema.sql` is audited by `tests/schema.test.cjs` — 31 checks that fail
+`supabase/schema.sql` is audited by `tests/schema.test.cjs` — 35 checks that fail
 if any of these guarantees regress (see **Security model** above for the full table):
 
 | Guarantee | How it is enforced |
@@ -503,6 +509,23 @@ e.g. `{"node/3683039850": {"verified": true, "verified_by": "Admin", "jummah_tim
 4. Shared storage (optional, free): run `supabase/schema.sql` in a Supabase project,
    then swap the `NZVerification` store from localStorage to the Supabase table.
 
+## Halal evidence: earning Halal certified or Muslim-owned
+
+Every halal card has **Add certificate / owner evidence**, with two forms:
+
+- **Halal certificate evidence** — certifying body (required), certificate number
+  or reference, a link to the certificate or register entry, and an optional note.
+- **Owner: confirm Muslim ownership** — the owner or manager's name (required),
+  their role, a contact the reviewer can use, and an optional link or note.
+
+Either goes to the shared `halal_evidence` queue as `pending`; the **⚙ Admin**
+panel lists it with **Accept / Reject / Delete**. Accepting records the reviewer
+and sets the badge on every device — **Revoke** puts it back. Nothing is
+certified automatically: an OpenStreetMap `diet:halal` tag stays *Halal claimed*,
+and an approved community listing stays *Community reported*, until an accepted
+row exists. The form refuses to save when it cannot reach the queue (offline or
+Supabase not configured) rather than keeping evidence on one device.
+
 ## Backend (Supabase, free tier)
 
 The app is a static site, so the "backend" is Supabase Postgres + REST + auth — no
@@ -512,9 +535,13 @@ community submissions, and gate admin actions.
 **Setup (5 minutes, no card required)**
 
 1. Create a project at supabase.com (free tier: 500 MB database, 50k monthly users).
-2. SQL Editor → paste `supabase/schema.sql` → Run. That creates `verifications` and
-   `submissions` with Row Level Security: anyone may read a badge, inserts need a
-   name, only an account with `app_metadata.role = "admin"` may review.
+2. SQL Editor → paste `supabase/schema.sql` → Run. That creates `verifications`,
+   `submissions` and `halal_evidence` with Row Level Security: anyone may read a
+   badge or accepted evidence, inserts need a name (or evidence detail), only an
+   account with `app_metadata.role = "admin"` may review.
+   A project that ran an earlier schema just re-runs it: the new table and
+   policies are added idempotently. Until then, the evidence form says the table
+   is not installed instead of failing silently.
 3. Authentication → Users → *Add user* → email + password. That account is **not**
    an admin yet — run `supabase/admin-role.sql` for its email to add
    `{"role":"admin"}` to `app_metadata`. Admin comes from that claim alone.
@@ -531,8 +558,11 @@ safe in a browser; RLS is what protects the data.
 | Yes | shared, live for everyone | shared review queue | email/password sign-in |
 | No / offline | this browser only | queued locally | local queue only |
 
-Writes go to localStorage first, then push to Supabase; a failed push stays queued
-and is retried on the next load (`· offline — queued` in the verification bar).
+Verification and submission writes go to localStorage first, then push to
+Supabase; a failed push stays queued and is retried on the next load
+(`· offline — queued` in the verification bar). Halal evidence is the exception:
+it must reach the review queue, so an offline form refuses to save instead of
+keeping the evidence on one device.
 
 ## Screens
 
@@ -547,18 +577,18 @@ and is retried on the next load (`· offline — queued` in the verification bar
 sh tests/run-all.sh
 ```
 
-`sh tests/run-all.sh` runs 142 checks across eight suites (the live RLS audit
+`sh tests/run-all.sh` runs 159 checks across eight suites (the live RLS audit
 skips without credentials):
 
 - `tests/verification.test.cjs` (13) — verify / report / undo / export / corrupt storage
-- `tests/supabase.test.cjs` (14) — offline queue, sync, submissions, sign-in, admin PATCH, delete refusal
+- `tests/supabase.test.cjs` (17) — offline queue, sync, submissions, sign-in, admin PATCH, delete refusal, halal evidence reads/writes
 - `tests/core.test.cjs` (30) — prayer maths vs AlAdhan, timezone, next-prayer, qibla
   bearings, Hijri dates, Ramadan calendar, dataset sanity, source URLs, region
   assignment, attribution, and a guard that no unverified Jumu'ah time is shipped
-- `tests/schema.test.cjs` (32) — RLS, grants, policies, admin role, constraints, rerunnability
-- `tests/sync.test.cjs` (13) — shared-store merge, offline queue, realtime, admin-only undo
+- `tests/schema.test.cjs` (35) — RLS, grants, policies, admin role, constraints, halal evidence, rerunnability
+- `tests/sync.test.cjs` (17) — shared-store merge, offline queue, realtime, admin-only undo, reviewed halal evidence
 - `tests/jummah.test.cjs` (28) — Jumu'ah extraction, bare 24-hour times, page/link selection, directory matching by region/alias/address
-- `tests/app-ui.test.cjs` (10) — the verify hooks reach the shared badge updater and the Undo path, a failed or queued write is never toasted as saved, a visitor is not offered a Confirm button that only an admin can use, the walkthrough opens Prayer, and the launch screen bows out
+- `tests/app-ui.test.cjs` (17) — the verify hooks reach the shared badge updater and the Undo path, a failed or queued write is never toasted as saved, a visitor is not offered Confirm on a listing only an admin can change, a card never passes a calculated time off as person-confirmed, the three states stay distinct and a listing shows its history, halal evidence only earns a badge once accepted, Home lands first and its tiles reach every view, the walkthrough opens Prayer, and the launch screen bows out
 - `tests/mirror.test.cjs` (2) — `docs/` is byte-identical to `public/`, so the published page cannot drift
 - `tests/rls-live.test.cjs` — live three-identity audit against your project (skips without credentials)
 

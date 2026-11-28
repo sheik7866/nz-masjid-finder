@@ -182,9 +182,15 @@
     const body = $('modalWrap') && $('modalWrap').querySelector('.modal-body');
     if (!body) return;
     try {
-      const [subs, vers] = await Promise.all([
+      // A missing table must not look like an empty queue: keep the reason so
+      // the panel can say what to run instead of quietly showing "nothing here".
+      let evidenceError = '';
+      const [subs, vers, evidenceRows] = await Promise.all([
         SB.listSubmissions().catch(() => []),
         SB.listVerifications().catch(() => ({})),
+        SB.listHalalEvidence
+          ? SB.listHalalEvidence().catch((e) => { evidenceError = e.message; return []; })
+          : Promise.resolve([]),
       ]);
       const list = Object.keys(vers).map((k) => vers[k]);
       const autoSaved = list
@@ -194,11 +200,15 @@
       const verified = list.filter((v) => v.status === 'verified');
       const pending = subs.filter((s) => s.status === 'pending');
       const done = subs.filter((s) => s.status !== 'pending');
+      const evidenceAll = Array.isArray(evidenceRows) ? evidenceRows : [];
+      const evidencePending = evidenceAll.filter((e) => e.status === 'pending');
+      const evidenceDecided = evidenceAll.filter((e) => e.status !== 'pending').slice(0, 20);
       body.innerHTML = adminShell(`
         <div class="admstats">
           <span><b>${pending.length}</b> pending submissions</span>
           <span><b>${flagged.length}</b> flagged listings</span>
           <span><b>${verified.length}</b> verified</span>
+          <span><b>${evidencePending.length}</b> halal evidence</span>
         </div>
         <h3>Jumu'ah web check</h3>
         <p class="hint">Search a masjid's website and pages for its Jumu'ah times. Nothing is saved until you press Use on a result.</p>
@@ -234,6 +244,12 @@
         ${subsHtml(pending, { empty: 'Queue is clear — every submission has been reviewed.' })}
         <h3>Recently decided</h3>
         ${subsHtml(done.slice(0, 20), { readonly: true, empty: 'Nothing decided yet.' })}
+        <h3>Halal evidence awaiting review (${evidencePending.length})</h3>
+        <p class="hint">Certificate evidence and owner confirmations for halal listings. A badge changes only when you accept a row — an OpenStreetMap tag or a community submission never certifies a business by itself.</p>
+        ${evidenceError ? `<p class="hint" style="color:#a8402a">Could not read halal evidence: ${esc(evidenceError)}. If this project has not run the latest supabase/schema.sql, run it to create the halal_evidence table.</p>` : ''}
+        ${halalEvidenceHtml(evidencePending, { empty: 'No halal evidence waiting.' })}
+        <h3>Halal evidence decided (${evidenceDecided.length})</h3>
+        ${halalEvidenceHtml(evidenceDecided, { readonly: true, empty: 'Nothing reviewed yet.' })}
         <h3>Flagged listings (live)</h3>
         ${flaggedHtml(flagged)}
         <h3>All verified (${verified.length})</h3>
@@ -242,6 +258,7 @@
       wireAdminActions();
       wireJummahFinder();
       wireAutoSaved();
+      wireHalalEvidence(evidenceAll);
       const so = $('signOut');
       if (so) so.addEventListener('click', () => { SB.signOut(); toast('Signed out'); closeModal(); });
     } catch (e) {
@@ -326,6 +343,102 @@
           toast('Failed: ' + e.message);
           btn.disabled = false;
           btn.textContent = 'Revert';
+        }
+      });
+    });
+  }
+
+  // ------------------------------------------------------------ halal evidence
+  // A certificate or owner confirmation is accepted here, by a signed-in admin,
+  // before the listing can show Halal certified or Muslim-owned.
+  const EVIDENCE_LABEL = {
+    certificate: 'the Halal certified badge',
+    owner: 'the Muslim-owned badge',
+  };
+
+  function halalEvidenceHtml(list, opts) {
+    const o = opts || {};
+    if (!list || !list.length) return '<p class="hint">' + esc(o.empty || 'Nothing here.') + '</p>';
+    return '<ul class="admList">' + list.map((e) => {
+      const owner = e.kind === 'owner';
+      const statusCls = e.status === 'accepted' ? 'verified' : e.status === 'rejected' ? 'unverified' : 'flagged';
+      const actions = e.status === 'pending'
+        ? `<button class="vbtn confirm" data-hev-accept="${esc(String(e.id))}" type="button">Accept</button>
+           <button class="vbtn report" data-hev-reject="${esc(String(e.id))}" type="button">Reject</button>
+           <button class="vbtn undo" data-hev-del="${esc(String(e.id))}" type="button">Delete</button>`
+        : (e.status === 'accepted'
+          ? `<button class="vbtn report" data-hev-reject="${esc(String(e.id))}" type="button">Revoke</button>
+             <button class="vbtn undo" data-hev-del="${esc(String(e.id))}" type="button">Delete</button>`
+          : `<button class="vbtn undo" data-hev-del="${esc(String(e.id))}" type="button">Delete</button>`);
+      return `<li class="admItem">
+        <div class="admTop"><b>${esc(e.listing_name || e.listing_id)}</b>
+          <span class="badge ${owner ? 'owned' : 'cert'}">${owner ? 'owner' : 'certificate'}</span>
+          <span class="badge ${statusCls}">${esc(e.status)}</span></div>
+        ${owner
+          ? `<p class="addr">Owner: <b>${esc(e.owner_name || '?')}</b>${e.role ? ' · ' + esc(e.role) : ''}${e.contact ? ' · ' + esc(e.contact) : ''}</p>`
+          : `<p class="addr">Certificate: <b>${esc(e.certifier || '?')}</b>${e.reference ? ' · ' + esc(e.reference) : ''}</p>`}
+        ${e.evidence_url
+          ? `<p class="addr small"><a href="${esc(e.evidence_url)}" target="_blank" rel="noopener">${esc(e.evidence_url)}</a></p>`
+          : '<p class="addr small">No link supplied — check with the business before accepting.</p>'}
+        ${e.note ? `<p class="addr">📝 ${esc(e.note)}</p>` : ''}
+        <p class="addr">${esc(e.listing_id)} · by ${esc(e.submitted_by || 'anonymous')} · ${esc((e.created_at || '').slice(0, 10))}${e.reviewed_by ? ' · reviewed by ' + esc(e.reviewed_by) : ''}</p>
+        <div class="vbtns">${actions}</div>
+      </li>`;
+    }).join('') + '</ul>';
+  }
+
+  const adminName = () => {
+    try {
+      const s = SB.getSession && SB.getSession();
+      return (s && s.user && (s.user.email || s.user.id)) || 'admin';
+    } catch (e) { return 'admin'; }
+  };
+
+  function wireHalalEvidence(rows) {
+    const byId = {};
+    (rows || []).forEach((e) => { byId[String(e.id)] = e; });
+    const patch = (btn, status) => async () => {
+      const id = btn.dataset.hevAccept || btn.dataset.hevReject;
+      const row = byId[String(id)] || { id: id };
+      const accepted = status === 'accepted';
+      const what = EVIDENCE_LABEL[row.kind] || 'the evidence badge';
+      if (accepted && !confirm('Accept this evidence for ' + (row.listing_name || row.listing_id) +
+        '? The card will show ' + what + ' on every device.')) return;
+      btn.disabled = true;
+      const text = btn.textContent;
+      btn.textContent = 'Saving…';
+      const at = new Date().toISOString();
+      try {
+        const history = (row.history || []).concat([{ action: status, at: at, by: adminName() }]);
+        await V.adminHalalEvidence(id, {
+          status: status, reviewed_by: adminName(), reviewed_at: at, history: history,
+        });
+        await ensureCommunityVisible();
+        toast(accepted ? 'Accepted — the card now shows ' + what
+          : (row.status === 'accepted' ? 'Revoked — the badge is back to its earlier level' : 'Evidence rejected'));
+        await refreshAdmin();
+      } catch (e) {
+        toast('Failed: ' + e.message);
+        btn.disabled = false;
+        btn.textContent = text;
+      }
+    };
+    document.querySelectorAll('[data-hev-accept]').forEach((btn) => btn.addEventListener('click', patch(btn, 'accepted')));
+    document.querySelectorAll('[data-hev-reject]').forEach((btn) => btn.addEventListener('click', patch(btn, 'rejected')));
+    document.querySelectorAll('[data-hev-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Delete this evidence record? This cannot be undone.')) return;
+        btn.disabled = true;
+        btn.textContent = 'Deleting…';
+        try {
+          await V.adminDeleteHalalEvidence(btn.dataset.hevDel);
+          await ensureCommunityVisible();
+          toast('Evidence record deleted');
+          await refreshAdmin();
+        } catch (e) {
+          toast('Failed: ' + e.message);
+          btn.disabled = false;
+          btn.textContent = 'Delete';
         }
       });
     });

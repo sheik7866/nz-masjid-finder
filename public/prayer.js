@@ -203,6 +203,7 @@
     METHODS,
     CITIES,
     computeTimes,
+    computeLocal,
     toClock,
     tzOffset,
     settings,

@@ -294,6 +294,222 @@ ok('an admin still gets Confirm on a listing that is already stored', () => {
   assert.ok(!/awaiting review/.test(html), 'and does not get the visitors-only message');
 });
 
+ok('home is the landing screen and its tiles open the other views', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
+  const views = fs.readFileSync(path.join(__dirname, '../public/views.js'), 'utf8');
+
+  assert.ok(/<section class="view" id="view-home">/.test(html), 'the home view is the visible one on load');
+  assert.ok(/<section class="view" id="view-map" hidden>/.test(html), 'the map no longer lands first');
+  assert.ok(/data-tab="home"/.test(html), 'the tab bar offers Home');
+  assert.ok(/const TABS = \['home'/.test(app), 'home is a real tab, not just markup');
+  assert.ok(/name = 'home'/.test(app), 'an unknown or empty #hash falls back to home');
+  for (const go of ['map', 'halal', 'qibla', 'ramadan']) {
+    assert.ok(new RegExp('data-go="' + go + '"').test(html), 'a tile opens ' + go);
+  }
+  assert.ok(/showTab\(b\.dataset\.go\)/.test(views), 'the tiles drive the app’s own tab switcher');
+  assert.ok(/e\.detail\.tab === 'home'\) renderHome\(\)/.test(views), 'home renders itself when it is opened');
+});
+
+ok('a card never presents a calculated time as a person-confirmed one', () => {
+  const { sandbox } = makeApp();
+  const App = sandbox.NZApp;
+  sandbox.NZPrayer = {
+    computeLocal: () => ({ times: { fajr: '04:12', dhuhr: '13:08', asr: '17:05', maghrib: '20:31', isha: '21:58' } }),
+  };
+  const base = {
+    id: 'node/1', name: 'Test Masjid', lat: -36.8, lon: 174.7, kind: 'mosque',
+    address: { formatted: '1 Test Rd' }, phones: [], raw_tags: {},
+  };
+
+  const unchecked = App.masjidCard(Object.assign({}, base));
+  assert.ok(/Not confirmed/.test(unchecked), 'an unchecked listing says nothing is confirmed');
+  assert.ok(/Calculated here/.test(unchecked), 'its times are labelled as calculated');
+  assert.ok(/04:12/.test(unchecked) && /21:58/.test(unchecked), 'and show the calculated day');
+  assert.ok(!/mtag ok">Verified/.test(unchecked), 'it never claims a person checked it');
+
+  const submitted = App.masjidCard(Object.assign({}, base, { jummah_times: '1.20pm' }));
+  assert.ok(/Not checked/.test(submitted), 'a submitted but unchecked time is labelled as such');
+  assert.ok(!/mtag ok">Verified/.test(submitted), 'and never as confirmed');
+
+  const checked = App.masjidCard(Object.assign({}, base, {
+    verified: true, verified_by: 'admin', verified_at: new Date().toISOString(), jummah_times: '1.20pm',
+  }));
+  assert.ok(/mtag ok">Verified/.test(checked), 'a verified listing is labelled confirmed');
+  assert.ok(/1\.20pm/.test(checked) && /admin/.test(checked), 'with the time and who checked it');
+  assert.ok(!/Not confirmed/.test(checked), 'and no longer says nothing is confirmed');
+  assert.ok(/Calculated here/.test(checked), 'while the calculated times stay labelled calculated');
+});
+
+ok('the three states are distinct and a listing shows its own history', () => {
+  const { sandbox } = makeApp();
+  const App = sandbox.NZApp;
+  const now = new Date().toISOString();
+  const base = {
+    id: 'node/1', name: 'Test Masjid', lat: -36.8, lon: 174.7, kind: 'mosque',
+    address: { formatted: '1 Test Rd' }, phones: [], raw_tags: {},
+  };
+
+  const plain = App.masjidCard(Object.assign({}, base));
+  assert.ok(/Unverified/.test(plain), 'an untouched listing reads Unverified');
+  assert.ok(!/Needs review/.test(plain), 'and is not labelled reviewed');
+
+  const flagged = App.masjidCard(Object.assign({}, base, {
+    status: 'needs_review',
+    verification: {
+      status: 'needs_review', reported_by: 'Sam', reported_at: now, report_note: 'Phone is disconnected',
+      history: [{ action: 'reported:needs_review', at: now, by: 'Sam', note: 'Phone is disconnected' }],
+    },
+  }));
+  assert.ok(/Needs review/.test(flagged), 'a reported listing reads Needs review');
+  assert.ok(!/Unverified/.test(flagged), 'and is not lumped back in with unverified');
+  assert.ok(/Phone is disconnected/.test(flagged), 'the report note is shown');
+  assert.ok(/Verification history \(1\)/.test(flagged), 'its history is available');
+
+  const checked = App.masjidCard(Object.assign({}, base, {
+    verified: true, status: 'verified', verified_by: 'admin', verified_at: now,
+    verification: {
+      status: 'verified', verified_by: 'admin', verified_at: now, source_url: 'https://example.org/times',
+      history: [
+        { action: 'reported:closed', at: new Date(Date.now() - 40 * 86400000).toISOString(), by: 'Sam', note: 'Was closed' },
+        { action: 'verified', at: now, by: 'admin', source: 'https://example.org/times' },
+      ],
+    },
+  }));
+  assert.ok(/✓ Verified/.test(checked), 'a checked listing reads Verified');
+  assert.ok(!/Needs review/.test(checked), 'and drops the review warning');
+  assert.ok(/checked by admin/.test(checked), 'with who checked it');
+  assert.ok(/example\.org\/times/.test(checked), 'and a link to the evidence used');
+  assert.ok(/Verification history \(2\)/.test(checked), 'both events are listed');
+  assert.ok(/Reported — closed or no longer exists/.test(checked), 'an earlier report stays in the history');
+});
+
+ok('halal listings use the five-step evidence ladder and never certify an OSM tag', () => {
+  const { sandbox } = makeApp();
+  const App = sandbox.NZApp;
+  const base = {
+    id: 'node/1', name: 'Test Kitchen', lat: -36.8, lon: 174.7, category: 'Restaurant',
+    halal_tag: 'yes',
+    sources: [{ type: 'OpenStreetMap', url: 'https://www.openstreetmap.org/node/1' }],
+  };
+
+  const claimed = App.halalCard(Object.assign({}, base));
+  assert.strictEqual(App.halalState(base), 'claimed');
+  assert.ok(/Halal claimed/.test(claimed), 'an OSM halal tag reads as a claim');
+  assert.ok(!/Halal certified/.test(claimed), 'and never as certified');
+  assert.ok(/openstreetmap\.org\/node\/1/.test(claimed), 'with a link to the OSM record');
+  assert.ok(/not a certificate/.test(claimed), 'and says so in words');
+
+  const only = App.halalCard(Object.assign({}, base, { halal_tag: 'only' }));
+  assert.ok(/Halal claimed/.test(only) && /halal only/.test(only), 'a halal-only tag is still a claim');
+
+  const certified = App.halalCard(Object.assign({}, base, {
+    certification: 'FIANZ certificate 1234', certification_url: 'https://example.org/cert.pdf',
+  }));
+  assert.strictEqual(App.halalState(Object.assign({}, base, { certification: 'FIANZ 1234' })), 'certified');
+  assert.ok(/Halal certified/.test(certified) && /FIANZ certificate 1234/.test(certified), 'a certificate is named');
+  assert.ok(/example\.org\/cert\.pdf/.test(certified), 'and its evidence is linked');
+
+  const owned = App.halalCard(Object.assign({}, base, { muslim_owned: true }));
+  assert.strictEqual(App.halalState(Object.assign({}, base, { muslim_owned: true })), 'muslim_owned');
+  assert.ok(/Muslim-owned/.test(owned) && /owner confirmed/i.test(owned), 'owner confirmation is its own step');
+
+  const communitySource = [{ type: 'Community submission', url: null }];
+  const communityRecord = Object.assign({}, base, { halal_tag: null, community: true, sources: communitySource });
+  const community = App.halalCard(communityRecord);
+  assert.strictEqual(App.halalState(communityRecord), 'community');
+  assert.ok(/Community reported/.test(community), 'a member submission reads Community reported');
+  assert.ok(!/Halal certified/.test(community), 'and is not dressed up as certification');
+
+  const unverified = App.halalCard(Object.assign({}, base, { halal_tag: 'cuisine' }));
+  assert.strictEqual(App.halalState(Object.assign({}, base, { halal_tag: 'cuisine' })), 'unverified');
+  assert.ok(/Unverified/.test(unverified) && /status is unknown/.test(unverified), 'a cuisine-only record stays unknown');
+});
+
+ok('the halal filters cover the review groups and every shipped category', () => {
+  const { sandbox } = makeApp();
+  const App = sandbox.NZApp;
+  const labels = App.HALAL_GROUPS.map((g) => g.label);
+  for (const want of ['Restaurants', 'Takeaways', 'Butchers', 'Supermarkets & groceries', 'Bakeries']) {
+    assert.ok(labels.indexOf(want) !== -1, 'a ' + want + ' filter exists');
+  }
+  const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '../data/halal.json'), 'utf8'));
+  doc.businesses.forEach((b) => {
+    assert.notStrictEqual(App.halalGroupOf(b), 'other', b.category + ' has no filter group');
+  });
+  assert.ok(App.HALAL_STATES.certified && App.HALAL_STATES.muslim_owned &&
+    App.HALAL_STATES.community && App.HALAL_STATES.claimed && App.HALAL_STATES.unverified,
+  'all five halal states exist');
+
+  const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  const views = fs.readFileSync(path.join(__dirname, '../public/views.js'), 'utf8');
+  assert.ok(/id="hStatus"/.test(html), 'the panel filters by halal status');
+  assert.ok(/id="hClear"/.test(html), 'the search has the same clear button as the masjid panel');
+  assert.ok(/App\.halalGroupOf\(b\) !== hState\.group/.test(views), 'the category filter uses the groups');
+  assert.ok(/App\.halalState\(b\) !== hState\.status/.test(views), 'the status filter uses the ladder');
+  assert.ok(/App\.halalCard\(b\)/.test(views), 'both directories share one card renderer');
+});
+
+ok('certified and Muslim-owned are earned only by accepted evidence', () => {
+  const { sandbox } = makeApp();
+  const App = sandbox.NZApp;
+  const base = {
+    id: 'node/9', name: 'Test Kitchen', lat: -36.8, lon: 174.7, category: 'Butcher',
+    halal_tag: 'yes',
+    sources: [{ type: 'OpenStreetMap', url: 'https://www.openstreetmap.org/node/9' }],
+  };
+  const rows = [
+    { id: 'ev-old', listing_id: 'node/9', kind: 'certificate', certifier: 'Old body', reference: 'OLD-1', status: 'accepted', reviewed_by: 'admin', reviewed_at: '2025-01-01T00:00:00Z' },
+    { id: 'ev-new', listing_id: 'node/9', kind: 'certificate', certifier: 'FIANZ', reference: 'NZ-1234', evidence_url: 'https://example.org/c.pdf', status: 'accepted', reviewed_by: 'admin@nz.nz', reviewed_at: '2026-01-02T00:00:00Z' },
+    { id: 'ev-owner', listing_id: 'node/9', kind: 'owner', owner_name: 'A. Rahman', role: 'Owner', status: 'accepted', reviewed_by: 'admin', reviewed_at: '2026-01-03T00:00:00Z' },
+    { id: 'ev-pending', listing_id: 'node/9', kind: 'certificate', certifier: 'Pending body', status: 'pending' },
+  ];
+
+  const [certified] = App.applyHalalEvidence([base], rows);
+  assert.strictEqual(App.halalState(certified), 'certified');
+  assert.strictEqual(certified.certification.body, 'FIANZ');
+  assert.strictEqual(certified.certification_url, 'https://example.org/c.pdf');
+  const card = App.halalCard(certified);
+  assert.ok(/Halal certified/.test(card), 'accepted certificate earns the certified level');
+  assert.ok(/NZ-1234/.test(card), 'the certificate reference is shown');
+  assert.ok(/example\.org\/c\.pdf/.test(card), 'and the evidence is linked');
+  assert.ok(/checked by admin@nz\.nz/.test(card), 'with who reviewed it');
+  assert.ok(!/OLD-1/.test(card), 'the newest accepted certificate wins');
+  assert.ok(!/Pending body/.test(card), 'pending evidence changes nothing');
+
+  const [owned] = App.applyHalalEvidence([base], [rows[2]]);
+  assert.strictEqual(App.halalState(owned), 'muslim_owned');
+  assert.ok(/A\. Rahman/.test(App.halalCard(owned)), 'accepted owner confirmation names the owner');
+
+  const [pendingOnly] = App.applyHalalEvidence([base], [rows[3]]);
+  assert.strictEqual(App.halalState(pendingOnly), 'claimed', 'an OSM tag plus pending evidence stays a claim');
+  assert.strictEqual(App.applyHalalEvidence([base], [])[0], base, 'no evidence leaves the record untouched');
+});
+
+ok('each halal card offers certificate and owner evidence, reviewed before a badge changes', () => {
+  const { sandbox } = makeApp();
+  const App = sandbox.NZApp;
+  const card = App.halalCard({
+    id: 'node/9', name: 'Test Kitchen', lat: -36.8, lon: 174.7, category: 'Restaurant',
+    halal_tag: 'yes', sources: [],
+  });
+  assert.ok(/data-hedit="node\/9"/.test(card), 'the card has the evidence control');
+
+  const form = App.halalEvidenceForm({ id: 'node/9', name: 'Test Kitchen' });
+  assert.ok(/data-halal-kind="certificate"/.test(form), 'there is a certificate form');
+  assert.ok(/name="certifier" required/.test(form), 'a certificate must name its certifying body');
+  assert.ok(/data-halal-kind="owner"/.test(form), 'there is an owner confirmation form');
+  assert.ok(/name="owner_name" required/.test(form), 'an owner confirmation must name a person');
+  assert.ok(/data-halal-id="node\/9"/.test(form), 'both forms target this listing');
+  assert.ok(/nothing here becomes certified automatically/i.test(form), 'the form says a person reviews it');
+
+  const views = fs.readFileSync(path.join(__dirname, '../public/views.js'), 'utf8');
+  assert.ok(/submitHalalEvidence/.test(views), 'the form sends to the shared review queue');
+  const admin = fs.readFileSync(path.join(__dirname, '../public/admin.js'), 'utf8');
+  assert.ok(/data-hev-accept/.test(admin) && /adminHalalEvidence/.test(admin),
+    'an admin accepts evidence before a badge changes');
+});
+
 (async () => {
   let good = 0;
   for (const t of pending) {

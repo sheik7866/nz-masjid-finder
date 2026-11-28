@@ -133,6 +133,43 @@ ok("updateSubmission PATCHes and deleteSubmission DELETEs (admin paths)", async 
   assert.strictEqual(sent.opts.method, "DELETE");
 });
 
+ok("createHalalEvidence posts the detail and never a status", async () => {
+  let seen = null;
+  const SB = makeSB(DEMO, (url, opts) => { seen = { url, opts }; return json(""); });
+  const row = await SB.createHalalEvidence({
+    listing_id: "node/1", listing_name: "Test Kitchen", kind: "certificate",
+    certifier: "FIANZ", reference: "NZ-1", evidence_url: "https://example.org/c.pdf",
+    status: "accepted",   // must be ignored by the client and refused by the database
+  });
+  assert.strictEqual(row.status, "pending");
+  const body = JSON.parse(seen.opts.body);
+  assert.ok(!("status" in body), "the database forces pending; the client sends no status");
+  assert.strictEqual(body.certifier, "FIANZ");
+  assert.strictEqual(body.listing_id, "node/1");
+  assert.ok(seen.url.includes("/rest/v1/halal_evidence"));
+  assert.ok(seen.opts.headers.Prefer.includes("return=minimal"));
+});
+
+ok("halal evidence reads: public only accepted, admin the whole queue", async () => {
+  const urls = [];
+  const SB = makeSB(DEMO, (url) => { urls.push(url); return json([]); });
+  await SB.listAcceptedHalalEvidence();
+  await SB.listHalalEvidence();
+  assert.ok(urls[0].includes("/rest/v1/halal_evidence?select=*&status=eq.accepted"), "public read asks only for accepted rows");
+  assert.ok(!urls[1].includes("status=eq."), "the admin queue read is not filtered");
+});
+
+ok("updateHalalEvidence PATCHes without id; delete detects a silent no-op", async () => {
+  let seen = null;
+  const SB = makeSB(DEMO, (url, opts) => { seen = { url, opts }; return json(""); });
+  await SB.updateHalalEvidence("uuid-e", { status: "accepted", reviewed_by: "admin" });
+  assert.strictEqual(seen.opts.method, "PATCH");
+  assert.ok(seen.url.includes("/rest/v1/halal_evidence?id=eq.uuid-e"));
+  assert.ok(!("id" in JSON.parse(seen.opts.body)), "id lives in the URL");
+  const SB2 = makeSB(DEMO, () => json([]));
+  await assert.rejects(() => SB2.deleteHalalEvidence("uuid-e"), /only an admin/i);
+});
+
 ok("RLS errors surface with status and body", async () => {
   const SB = makeSB(DEMO, () => json({ message: "new row violates row-level security policy", code: "42501" }, 401));
   try { await SB.createVerification({ id: "x", status: "verified" }); assert.fail("should throw"); }

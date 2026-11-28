@@ -51,6 +51,8 @@ const asyncOk = (name, fn) => { pending.push({ name, fn, async: true }); };
 
 const ID = 'synctest/node-1';
 
+const reply = (body) => Promise.resolve({ ok: true, status: 200, text: () => JSON.stringify(body) });
+
 // ---------------------------------------------------------------- no supabase: honest local-only
 asyncOk('without Supabase configured, writes queue honestly and never claim to sync', async () => {
   const { V } = makeEnv(null, { noSupabase: true });
@@ -352,6 +354,94 @@ asyncOk('only an admin is offered Confirm on a listing that is already stored', 
   assert.strictEqual(env.V.canChangeExisting(), false, 'a visitor gets no Confirm button');
   await env.SB.signIn('admin@example.org', 'secret');
   assert.strictEqual(env.V.canChangeExisting(), true, 'an admin can re-confirm');
+});
+
+// ---------------------------------------------------------------- halal evidence
+asyncOk('accepted halal evidence is cached; a failing evidence read keeps the last good set', async () => {
+  let evidenceOk = true;
+  const evidenceRows = [
+    { id: 'ev-1', listing_id: 'node/1', kind: 'certificate', certifier: 'FIANZ', status: 'accepted', reviewed_at: '2026-01-02T00:00:00Z' },
+  ];
+  const { V } = makeEnv((url) => {
+    if (url.includes('/verifications?select=')) return reply([]);
+    if (url.includes('/submissions') && url.includes('status=eq.approved')) return reply([]);
+    if (url.includes('/halal_evidence')) {
+      if (!evidenceOk) return Promise.reject(new Error('evidence endpoint down'));
+      return reply(evidenceRows);
+    }
+    return Promise.reject(new Error('unexpected ' + url));
+  });
+  await V.sync();
+  assert.strictEqual(V.halalEvidence().length, 1, 'accepted evidence reaches the app');
+  evidenceOk = false;
+  const r = await V.sync();
+  assert.strictEqual(r.mode, 'supabase', 'an evidence outage does not fail the whole sync');
+  assert.strictEqual(V.halalEvidence().length, 1, 'the last good accepted evidence is kept');
+});
+
+asyncOk('halal evidence is sent as pending and never shown as accepted before review', async () => {
+  let posted = null;
+  const { V } = makeEnv((url, opts) => {
+    if (url.includes('/verifications?select=')) return reply([]);
+    if (url.includes('/submissions') && url.includes('status=eq.approved')) return reply([]);
+    if (url.includes('/halal_evidence') && (opts.method || 'GET') === 'POST') {
+      posted = JSON.parse(opts.body);
+      return Promise.resolve({ ok: true, status: 201, text: () => JSON.stringify('') });
+    }
+    if (url.includes('/halal_evidence')) return reply([]);
+    return Promise.reject(new Error('unexpected ' + url));
+  });
+  await V.sync();
+  const res = await V.submitHalalEvidence({
+    listing_id: 'node/1', listing_name: 'Test Kitchen', kind: 'certificate',
+    certifier: 'FIANZ', status: 'accepted',
+  });
+  assert.strictEqual(res.stored, 'supabase');
+  assert.ok(!('status' in posted), 'the client never sends a status');
+  assert.strictEqual(posted.certifier, 'FIANZ');
+  assert.strictEqual(V.halalEvidence().length, 0, 'a submission alone changes no badge');
+});
+
+asyncOk('a missing evidence table is reported as a setup step, not a silent failure', async () => {
+  const { V } = makeEnv((url) => {
+    if (url.includes('/verifications?select=')) return reply([]);
+    if (url.includes('/submissions') && url.includes('status=eq.approved')) return reply([]);
+    if (url.includes('/halal_evidence') && url.includes('status=eq.accepted')) return reply([]);
+    if (url.includes('/halal_evidence')) {
+      return Promise.resolve({
+        ok: false, status: 404,
+        text: () => JSON.stringify({ code: 'PGRST205', message: "Could not find the table 'public.halal_evidence' in the schema cache" }),
+      });
+    }
+    return Promise.reject(new Error('unexpected ' + url));
+  });
+  await V.sync();
+  await assert.rejects(
+    () => V.submitHalalEvidence({ listing_id: 'node/1', listing_name: 'X', kind: 'owner', owner_name: 'A' }),
+    /Run supabase\/schema\.sql/,
+  );
+});
+
+asyncOk('adminHalalEvidence PATCHes with the reviewer and refresh the accepted cache', async () => {
+  let patch = null;
+  const { V } = makeEnv((url, opts) => {
+    if (url.includes('/verifications?select=')) return reply([]);
+    if (url.includes('/submissions') && url.includes('status=eq.approved')) return reply([]);
+    if (url.includes('/halal_evidence') && opts.method === 'PATCH') {
+      patch = JSON.parse(opts.body);
+      return reply('');
+    }
+    if (url.includes('/halal_evidence')) {
+      return reply([{ id: 'ev-1', listing_id: 'node/1', kind: 'certificate', certifier: 'FIANZ', status: 'accepted', reviewed_by: 'admin@nz.nz' }]);
+    }
+    return Promise.reject(new Error('unexpected ' + url));
+  });
+  await V.sync();
+  assert.strictEqual(V.halalEvidence().length, 1);
+  await V.adminHalalEvidence('ev-1', { status: 'rejected', reviewed_by: 'admin@nz.nz', reviewed_at: new Date().toISOString() });
+  assert.strictEqual(patch.status, 'rejected');
+  assert.strictEqual(patch.reviewed_by, 'admin@nz.nz');
+  assert.strictEqual(V.halalEvidence().length, 0, 'revoked evidence leaves the accepted cache');
 });
 
 (async () => {

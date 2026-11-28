@@ -24,6 +24,7 @@
   const MODE_KEY = 'nzmasjidfinder.verifyMode';
   const LAST_SYNC_KEY = 'nzmasjidfinder.lastSync.v1';
   const APPROVED_KEY = 'nzmasjidfinder.approved.v1';     // last good approved list
+  const EVIDENCE_KEY = 'nzmasjidfinder.halalEvidence.v1'; // last good ACCEPTED evidence
 
   const SB = window.NZSupabase || { enabled: false };
 
@@ -41,6 +42,7 @@
   let queue = readJson(QUEUE_KEY, []);    // verification writes not yet accepted
   let subQueue = readJson(SUBQ_KEY, []);  // submissions not yet accepted
   let approved = readJson(APPROVED_KEY, []); // last good APPROVED submissions list
+  let evidence = readJson(EVIDENCE_KEY, []); // last good ACCEPTED halal evidence
   let synced = false;
   let lastSync = readJson(LAST_SYNC_KEY, null);
   let lastError = null;
@@ -132,22 +134,33 @@
     approvedSubmissions: () => approved.slice(),
     approvedCountHint: () => approved.length,
 
+    /** ACCEPTED halal evidence — what earns the certified / Muslim-owned badges. */
+    halalEvidence: () => evidence.slice(),
+
     /** Load shared records. Flush pending writes FIRST (they become server
      *  rows), then re-read so the cache reflects what the server accepted. */
     async sync() {
       if (!SB.enabled) return { mode: 'local' };
       try {
         await flushQueues();
-        const [remote, approvedList] = await Promise.all([
+        const [remote, approvedList, evidenceList] = await Promise.all([
           SB.listVerifications(),
           SB.listApprovedSubmissions
             ? SB.listApprovedSubmissions()
               .catch((err) => { lastError = 'approved:' + (err && err.message); return approved; })
             : Promise.resolve(approved),
+          SB.listAcceptedHalalEvidence
+            ? SB.listAcceptedHalalEvidence()
+              .catch((err) => { lastError = 'halal-evidence:' + (err && err.message); return evidence; })
+            : Promise.resolve(evidence),
         ]);
         mergeRemote(remote);
         approved = Array.isArray(approvedList) ? approvedList : approved;
         writeJson(APPROVED_KEY, approved);
+        // Only accepted rows ever reach this cache: a pending certificate must
+        // never be able to change a badge on any device.
+        evidence = Array.isArray(evidenceList) ? evidenceList.filter((e) => e && e.status === 'accepted') : evidence;
+        writeJson(EVIDENCE_KEY, evidence);
         // re-read queued rows the server has not yet acknowledged: after a
         // flush that failed its follow-up read, a blind merge would drop rows
         // the server actually holds. Instead, re-apply queued rows that are
@@ -406,6 +419,61 @@
 
     /** Local submissions are ONLY failed offline writes. Empty when synced. */
     localSubmissions: () => subQueue.slice(),
+
+    // ------------------------------------------------------ halal evidence
+    /**
+     * Send certificate evidence or an owner confirmation to the shared review
+     * queue. This is never queued on the device: evidence only counts once an
+     * admin has accepted it, so a write that cannot reach the server is refused
+     * with a reason instead of being kept locally where no reviewer can see it.
+     */
+    async submitHalalEvidence(ev) {
+      if (!SB.enabled) {
+        throw new Error('Evidence needs the shared review queue, and Supabase is not configured on this build. Nothing was saved.');
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        throw new Error('You are offline. Reconnect to send this to the review queue — evidence is never saved only on this device.');
+      }
+      try {
+        const row = await SB.createHalalEvidence(ev);
+        document.dispatchEvent(new CustomEvent('nz:sync', { detail: api.syncState() }));
+        return { stored: 'supabase', record: row };
+      } catch (e) {
+        lastError = e.message;
+        const missingTable = e.status === 404 ||
+          (e.body && (e.body.code === 'PGRST205' || e.body.code === '42P01')) ||
+          /could not find the table|relation .* does not exist|schema cache/i.test(e.message || '');
+        if (missingTable) {
+          throw new Error('The halal evidence table is not installed on this Supabase project yet. Run supabase/schema.sql, then try again.');
+        }
+        throw e;
+      }
+    },
+
+    /** Admin only (needs signed-in admin); accept/reject/revoke evidence. */
+    async adminHalalEvidence(id, patch) {
+      if (!SB.enabled) throw new Error('Supabase is not configured');
+      const row = Object.assign({}, patch, { updated_at: nowIso() });
+      const res = await SB.updateHalalEvidence(id, row);
+      if (row.status && row.status !== 'accepted') {
+        evidence = evidence.filter((e) => String(e.id) !== String(id));
+      } else {
+        evidence = evidence.map((e) => (String(e.id) === String(id) ? Object.assign({}, e, row) : e));
+      }
+      writeJson(EVIDENCE_KEY, evidence);
+      document.dispatchEvent(new CustomEvent('nz:sync', { detail: api.syncState() }));
+      return res;
+    },
+
+    /** Admin only (needs signed-in admin); never queued. */
+    async adminDeleteHalalEvidence(id) {
+      if (!SB.enabled) throw new Error('Supabase is not configured');
+      await SB.deleteHalalEvidence(id);
+      evidence = evidence.filter((e) => String(e.id) !== String(id));
+      writeJson(EVIDENCE_KEY, evidence);
+      document.dispatchEvent(new CustomEvent('nz:sync', { detail: api.syncState() }));
+      return true;
+    },
   };
 
   // ------------------------------------------------------------ live refresh

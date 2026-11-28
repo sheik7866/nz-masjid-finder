@@ -26,10 +26,10 @@
 <link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png" />
 <!-- Before the body parses: decides whether this load is a cold start and, if
      not, hides the launch screen in time for the first paint. -->
-<script src="splash.js?v=45"></script>
-<link rel="stylesheet" href="vendor/leaflet/leaflet.css?v=45" />
-<link rel="stylesheet" href="vendor/markercluster/MarkerCluster.css?v=45" />
-<link rel="stylesheet" href="styles.css?v=45" />
+<script src="splash.js?v=50"></script>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css?v=50" />
+<link rel="stylesheet" href="vendor/markercluster/MarkerCluster.css?v=50" />
+<link rel="stylesheet" href="styles.css?v=50" />
   <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5437118973757495"
      crossorigin="anonymous"></script>
 </head>
@@ -90,8 +90,57 @@
 </div>
 
 <main>
+  <!-- ======================================================= HOME -->
+  <section class="view" id="view-home">
+    <div class="page">
+      <div class="home-head">
+        <p class="home-salaam">Assalamu alaykum</p>
+        <h2 class="home-title">Where to today?</h2>
+        <p class="home-sub" id="homeSub">Auckland</p>
+      </div>
+
+      <button class="nextcard" id="homeNext" type="button">
+        <span class="nc-label" id="homeNextLabel">Next prayer</span>
+        <span class="nc-name" id="homeNextName">—</span>
+        <span class="nc-time" id="homeNextTime">—</span>
+        <span class="nc-sub" id="homeNextSub">Working out today’s times…</span>
+      </button>
+
+      <div class="tiles">
+        <button class="tile" data-go="map" type="button">
+          <span class="tile-i">🕌</span>
+          <span class="tile-t">Find a masjid</span>
+          <span class="tile-s">Nearby prayer places</span>
+        </button>
+        <button class="tile" data-go="halal" type="button">
+          <span class="tile-i">🥩</span>
+          <span class="tile-t">Halal finder</span>
+          <span class="tile-s">Food and groceries</span>
+        </button>
+        <button class="tile" data-go="qibla" type="button">
+          <span class="tile-i">🧭</span>
+          <span class="tile-t">Qibla</span>
+          <span class="tile-s">Find the direction</span>
+        </button>
+        <button class="tile" data-go="ramadan" type="button">
+          <span class="tile-i">🌙</span>
+          <span class="tile-t">Ramadan</span>
+          <span class="tile-s">Fasting and iftars</span>
+        </button>
+      </div>
+
+      <div class="card-panel">
+        <div class="panel-head"><h3>Checked by people, not guessed</h3></div>
+        <p class="home-trust" id="homeTrust">Loading the directory…</p>
+        <div class="home-actions">
+          <button class="btn btn-soft" id="homeLocate" type="button">📍 Use my location</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ======================================================= MAP / MASJIDS -->
-  <section class="view" id="view-map">
+  <section class="view" id="view-map" hidden>
     <div class="app">
       <aside class="panel" aria-label="Search and filters">
         <div class="searchrow">
@@ -175,16 +224,20 @@
       <aside class="panel" aria-label="Halal directory">
         <div class="searchrow">
           <input id="hQuery" type="search" inputmode="search" placeholder="Search halal restaurants, butchers, groceries…" aria-label="Search halal businesses" />
+          <button id="hClear" class="btn btn-ghost" type="button" aria-label="Clear search">✕</button>
         </div>
         <div class="filters">
-          <select id="hCat" aria-label="Category"><option value="">All categories</option></select>
+          <select id="hCat" aria-label="What kind of place"><option value="">All categories</option></select>
           <select id="hRegion" aria-label="Region"><option value="">All regions</option></select>
+        </div>
+        <div class="filters full">
+          <select id="hStatus" aria-label="Halal status"><option value="">Any halal status</option></select>
         </div>
         <div class="toggles">
           <label><input type="checkbox" id="hNear" /> Nearest first</label>
           <span id="hCount" class="count">—</span>
         </div>
-        <p class="note tight">Halal status comes from community OpenStreetMap tags, not a certificate. Confirm with the business before eating.</p>
+        <p class="note tight">A halal claim is not a certificate: only a business with certificate evidence is marked <b>Halal certified</b>. Everything else stays Muslim-owned, Community reported, Halal claimed or Unverified — confirm with the business before eating.</p>
         <ul id="hList" class="list" role="list"></ul>
       </aside>
       <section class="mapwrap" aria-label="Halal map">
@@ -256,7 +309,8 @@
 </main>
 
 <nav class="tabbar" role="tablist" aria-label="Sections">
-  <button class="tab active" data-tab="map" role="tab" aria-selected="true"><span class="ti">🕌</span><span>Masjids</span></button>
+  <button class="tab active" data-tab="home" role="tab" aria-selected="true"><span class="ti">🏠</span><span>Home</span></button>
+  <button class="tab" data-tab="map" role="tab" aria-selected="false"><span class="ti">🕌</span><span>Masjids</span></button>
   <button class="tab" data-tab="prayer" role="tab" aria-selected="false"><span class="ti">🕰</span><span>Prayer</span></button>
   <button class="tab" data-tab="halal" role="tab" aria-selected="false"><span class="ti">🥩</span><span>Halal</span></button>
   <button class="tab" data-tab="ramadan" role="tab" aria-selected="false"><span class="ti">🌙</span><span>Ramadan</span></button>
@@ -271,18 +325,18 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="vendor/leaflet/leaflet.js?v=45"></script>
-<script src="vendor/markercluster/leaflet.markercluster.js?v=45"></script>
+<script src="vendor/leaflet/leaflet.js?v=50"></script>
+<script src="vendor/markercluster/leaflet.markercluster.js?v=50"></script>
 <!-- Bump ?v= on the module tags below and on styles.css in <head> whenever any
      of them changes, so browsers fetch the new files instead of their cached copy. -->
-<script src="config.js?v=45"></script>
-<script src="supabase.js?v=45"></script>
-<script src="verification.js?v=45"></script>
-<script src="admin.js?v=45"></script>
-<script src="prayer.js?v=45"></script>
-<script src="qibla.js?v=45"></script>
-<script src="app.js?v=45"></script>
-<script src="views.js?v=45"></script>
-<script src="tour.js?v=45"></script>
+<script src="config.js?v=50"></script>
+<script src="supabase.js?v=50"></script>
+<script src="verification.js?v=50"></script>
+<script src="admin.js?v=50"></script>
+<script src="prayer.js?v=50"></script>
+<script src="qibla.js?v=50"></script>
+<script src="app.js?v=50"></script>
+<script src="views.js?v=50"></script>
+<script src="tour.js?v=50"></script>
 </body>
 </html>

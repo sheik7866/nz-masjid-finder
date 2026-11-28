@@ -111,6 +111,8 @@ input[type="search"]:focus, select:focus { outline: 2px solid rgba(11,61,51,.2);
 input[type="search"]::-webkit-search-cancel-button,
 input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
 .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+/* A facet that is not a pair — the halal status select spans the panel. */
+.filters.full { grid-template-columns: 1fr; }
 select {
   font: inherit; font-size: 14px; padding: 9px 10px;
   border: 1px solid var(--line); border-radius: 11px; background: #fbfcfb; color: var(--ink); width: 100%;
@@ -175,12 +177,41 @@ select.full { width: 100%; }
 /* 7a5c14 on f6efdc clears 4.5:1; 8a6d1f sat at 4.3 and failed AA. */
 .badge.unverified { background: #f6efdc; color: #7a5c14; }
 .badge.dist { background: #eef2fb; color: #2a4a8a; }
+/* Reported but not yet re-checked: a third state, not "unverified" again. */
+.badge.flagged { background: #fff5f2; color: #a8402a; border: 1px solid #f0c6b8; }
+/* Halal evidence ladder: certificate > owner-confirmed > member-submitted >
+   OpenStreetMap claim > unknown. Only the first one may read as certified. */
+.badge.cert { background: var(--green-600); color: #fff; }
+.badge.owned { background: var(--green-50); color: var(--green); border: 1px solid #cfe2dc; }
+.badge.community { background: #eef2fb; color: #2a4a8a; }
+.badge.claimed { background: #fff; color: #7a5c14; border: 1px solid #d9c489; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .actions a {
   font-size: 12.5px; font-weight: 600; text-decoration: none;
   padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); color: var(--green-600); background: #fbfcfb;
 }
 .actions a.mapdir { border-color: var(--green-600); background: var(--green-600); color: #fff; }
+/* A card carries two different kinds of time and they must not look alike. */
+.mtimes { margin-top: 9px; display: grid; gap: 5px; }
+.mline {
+  margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--ink);
+  display: grid; grid-template-columns: auto 1fr; gap: 6px; align-items: baseline;
+}
+.mtag {
+  font-size: 9.5px; font-weight: 800; letter-spacing: .4px; text-transform: uppercase;
+  padding: 2px 6px; border-radius: 999px; white-space: nowrap; justify-self: start;
+}
+.mtag.ok { background: var(--green-600); color: #fff; }
+.mtag.calc { background: #eef2fb; color: #2a4a8a; }
+.mtag.none { background: #f6efdc; color: #7a5c14; }
+.mtag.review { background: #fff5f2; color: #a8402a; border: 1px solid #f0c6b8; }
+.vhist { margin-top: 10px; font-size: 12px; color: var(--muted); }
+.vhist summary { cursor: pointer; font-weight: 700; color: var(--green-600); }
+.vhist ul { margin: 7px 0 0; padding-left: 16px; display: grid; gap: 4px; }
+.vhist li { line-height: 1.45; }
+.vhist a { color: var(--green-600); }
+.mfacts { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+.muted-src { opacity: .75; font-size: 11px; }
 .empty { color: var(--muted); font-size: 13.5px; padding: 16px 6px; line-height: 1.5; }
 .note { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 8px 2px 0; }
 .note.tight { margin: 0 2px 8px; }
@@ -326,7 +357,7 @@ select.full { width: 100%; }
 /* ---------------------------------------------------------------- tab bar */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 1300;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(6, 1fr);
   background: rgba(255,255,255,.97);
   backdrop-filter: saturate(160%) blur(12px);
   border-top: 1px solid var(--line);
@@ -385,6 +416,14 @@ select.full { width: 100%; }
 .vform .hint { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 .vform .formbtns { display: flex; gap: 6px; }
 
+/* Halal evidence forms are built inside a card only when opened. */
+.hevidence-open { margin-top: 6px; }
+.hevidence { margin-top: 7px; display: grid; gap: 6px; }
+.hevidence details { border-radius: 10px; background: #f8faf9; border: 1px solid var(--line); padding: 7px 9px; }
+.hevidence summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.hevidence details[open] summary { margin-bottom: 3px; }
+.hevidence .vform { background: transparent; border: 0; padding: 3px 0 0; }
+
 .toast {
   position: fixed; left: 50%; bottom: calc(var(--tabbar-h) + 18px); transform: translate(-50%, 20px);
   background: #14201d; color: #fff; padding: 10px 16px; border-radius: 12px;
@@ -434,6 +473,42 @@ select.full { width: 100%; }
 .leaflet-popup-content h3 { margin: 0 0 4px; font-size: 14.5px; }
 .leaflet-popup-content p { margin: 0 0 8px; color: var(--muted); }
 
+/* ---------------------------------------------------------------- home */
+.home-head { padding: 4px 2px 0; }
+.home-salaam {
+  margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .7px;
+  text-transform: uppercase; color: var(--muted);
+}
+.home-title { margin: 5px 0 3px; font-size: 24px; letter-spacing: -.4px; }
+.home-sub { margin: 0; font-size: 13px; color: var(--muted); }
+
+.nextcard {
+  display: grid; gap: 1px; width: 100%; margin-top: 14px; padding: 16px 18px 15px;
+  text-align: left; cursor: pointer; font: inherit; color: #fff;
+  border: 0; border-radius: 20px; overflow: hidden; position: relative;
+  background: linear-gradient(140deg, #0b3d33 0%, #14584a 55%, #1b6b57 100%);
+  box-shadow: var(--shadow);
+}
+.nextcard:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+.nc-label { font-size: 11px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; color: var(--gold); }
+.nc-name { font-size: 15px; font-weight: 600; opacity: .9; margin-top: 6px; }
+.nc-time { font-size: 31px; font-weight: 800; letter-spacing: -.6px; font-variant-numeric: tabular-nums; }
+.nc-sub { font-size: 12.5px; opacity: .82; margin-top: 2px; }
+
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.tile {
+  display: grid; gap: 2px; text-align: left; cursor: pointer; font: inherit;
+  padding: 14px 14px 13px; border-radius: 16px; border: 1px solid var(--line);
+  background: var(--card); color: var(--ink); box-shadow: var(--shadow);
+}
+.tile:focus-visible { outline: 2px solid var(--green-600); outline-offset: 2px; }
+.tile-i { font-size: 20px; line-height: 1; }
+.tile-t { font-size: 14.5px; font-weight: 700; margin-top: 6px; }
+.tile-s { font-size: 12px; color: var(--muted); }
+
+.home-trust { margin: 0; font-size: 13px; line-height: 1.5; }
+.home-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
 /* ---------------------------------------------------------------- mobile */
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; grid-template-rows: 42dvh 1fr; height: auto; }
@@ -456,6 +531,9 @@ select.full { width: 100%; }
   .hero h2 { font-size: 20px; }
 }
 @media (max-width: 520px) {
+  /* Six tabs now share a 320 px bar: shave the type rather than truncate it. */
+  .tab { font-size: 10px; padding: 8px 1px 9px; }
+  .tab .ti { font-size: 18px; }
   .topactions .btn-label { display: none; }
   /* One short line: wrapping the counts pushed the site name into an ellipsis,
      and the two subtitles cost more than they explain on a phone. */

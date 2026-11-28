@@ -25,8 +25,8 @@ const policy = (name) => {
 const allPolicies = [...sql.matchAll(/create policy "([^"]+)"[\s\S]*?;/gi)].map((m) => ({ name: m[1], body: m[0] }));
 
 // ---------------------------------------------------------------- 9. RLS
-ok('RLS is enabled AND forced on both tables', () => {
-  ['verifications', 'submissions'].forEach((t) => {
+ok('RLS is enabled AND forced on every table', () => {
+  ['verifications', 'submissions', 'halal_evidence'].forEach((t) => {
     assert.ok(flat.includes('alter table public.' + t + ' enable row level security'), t + ': enable rls');
     assert.ok(flat.includes('alter table public.' + t + ' force row level security'), t + ': force rls');
   });
@@ -58,7 +58,7 @@ ok('every admin policy calls is_admin() — none falls back to "any signed-in us
   // Intentional public reads (badges and approved listings) are excluded: both
   // are read-only views of data that is meant to be public. Every write policy,
   // and the admin-only reads, must gate on is_admin().
-  const PUBLIC_READS = ['verifications public read', 'submissions approved read'];
+  const PUBLIC_READS = ['verifications public read', 'submissions approved read', 'halal evidence public read'];
   const adminPolicies = allPolicies.filter((p) => /for (update|delete|select)/i.test(p.body) &&
     PUBLIC_READS.indexOf(p.name) === -1);
   assert.ok(adminPolicies.length >= 4, 'expected admin policies, found ' + adminPolicies.length);
@@ -151,6 +151,34 @@ ok('submissions can only be inserted as pending', () => {
   assert.ok(/with check \(status = 'pending'\)/i.test(p));
 });
 
+ok('halal evidence is inserted only as pending and readable only once accepted', () => {
+  const pub = policy('halal evidence public read');
+  assert.ok(pub, 'public read policy exists');
+  assert.ok(/using \(status = 'accepted'\)/i.test(pub), 'only accepted evidence powers a badge');
+  const ins = policy('halal evidence public insert');
+  assert.ok(ins, 'public insert policy exists');
+  assert.ok(/with check \(status = 'pending'\)/i.test(ins), 'a visitor can never submit accepted evidence');
+  const upd = policy('halal evidence admin update');
+  assert.ok(upd && /using \(public\.is_admin\(\)\)/i.test(upd), 'accepting is admin-only');
+  assert.ok(/with check \(public\.is_admin\(\)\)/i.test(upd), 'the new status is admin-checked too');
+  const del = policy('halal evidence admin delete');
+  assert.ok(del && /using \(public\.is_admin\(\)\)/i.test(del), 'deleting is admin-only');
+});
+
+ok('an evidence row carries the detail its kind needs, and a review needs a reviewer', () => {
+  assert.ok(/constraint evidence_kind_has_detail/i.test(sql));
+  assert.ok(/kind = 'certificate' and coalesce\(btrim\(certifier\), ''\) <> ''/i.test(sql), 'a certificate names its body');
+  assert.ok(/kind = 'owner' and coalesce\(btrim\(owner_name\), ''\) <> ''/i.test(sql), 'an owner confirmation names a person');
+  assert.ok(/constraint evidence_review_needs_a_name/i.test(sql), 'accepted/rejected rows record reviewed_by');
+  assert.ok(/status = 'pending' or coalesce\(btrim\(reviewed_by\), ''\) <> ''/i.test(sql));
+});
+
+ok('halal evidence grants stay minimal for the public', () => {
+  assert.ok(/grant select, insert on public\.halal_evidence to anon, authenticated/i.test(flat));
+  assert.ok(!/grant [^;]*\b(update|delete)\b[^;]* on public\.halal_evidence to [^;]*\banon\b/i.test(flat),
+    'anon may not accept its own evidence');
+});
+
 ok('only APPROVED submissions are publicly readable — pending queue stays admin-only', () => {
   const publicReads = allPolicies.filter((p) => /for select/i.test(p.body) &&
     /to [^;]*\banon\b/i.test(p.body) && /on public\.submissions/i.test(p.body));
@@ -215,7 +243,7 @@ ok('every policy this script creates is dropped first (rerunnable)', () => {
 
 ok('every drop policy statement targets a real table', () => {
   [...sql.matchAll(/drop policy if exists "[^"]+" on public\.(\w+)/gi)].forEach((m) => {
-    assert.ok(['verifications', 'submissions'].includes(m[1]), 'unknown table ' + m[1]);
+    assert.ok(['verifications', 'submissions', 'halal_evidence'].includes(m[1]), 'unknown table ' + m[1]);
   });
 });
 
